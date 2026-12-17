@@ -1,0 +1,81 @@
+[project]
+name = "secure-hr-mcp"
+version = "0.1.0"
+description = "Secure Enterprise HR MCP Server (FastAPI auth server + FastMCP resource server)"
+readme = "README.md"
+requires-python = ">=3.12,<3.13"
+dependencies = [
+    "fastapi",
+    "fastmcp",
+    "uvicorn[standard]",
+    "pydantic>=2",
+    "pydantic-settings>=2",
+    "sqlalchemy[asyncio]>=2.0",
+    "asyncpg",
+    "alembic",
+    "pyjwt[crypto]",
+    "argon2-cffi",
+    "structlog",
+    "httpx",
+]
+
+[dependency-groups]
+dev = [
+    "pytest",
+    "pytest-asyncio",
+    "pytest-cov",
+    "testcontainers[postgres]",
+    "faker",
+    "hypothesis",
+    "ruff",
+    "mypy",
+    "import-linter",
+]
+
+[tool.uv]
+package = false
+
+[tool.ruff]
+line-length = 100
+target-version = "py312"
+extend-exclude = ["migrations/versions"]
+
+[tool.ruff.lint]
+select = ["E", "F", "W", "I", "B", "UP", "S", "ASYNC", "RUF", "SIM", "PL"]
+ignore = ["PLR0913", "PLR2004", "S101"]
+
+[tool.ruff.lint.per-file-ignores]
+"tests/**" = ["S", "PLR"]
+"scripts/**" = ["S311"]
+
+[tool.mypy]
+python_version = "3.12"
+strict = true
+plugins = ["pydantic.mypy"]
+packages = ["core", "database", "domain", "scripts"]
+
+[[tool.mypy.overrides]]
+module = ["testcontainers.*", "asyncpg.*"]
+ignore_missing_imports = true
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+asyncio_mode = "auto"
+asyncio_default_fixture_loop_scope = "session"
+asyncio_default_test_loop_scope = "session"
+markers = [
+    "integration: requires PostgreSQL (testcontainers)",
+    "security: security proofs",
+]
+addopts = "-ra --strict-markers"
+
+[tool.importlinter]
+root_packages = ["core", "database", "domain"]
+include_external_packages = true
+
+[[tool.importlinter.contracts]]
+name = "core and database layers never import transports"
+type = "forbidden"
+source_modules = ["core", "database", "domain"]
+forbidden_modules = ["fastapi", "fastmcp", "starlette"]
+allow_indirect_imports = true

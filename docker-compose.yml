@@ -1,0 +1,26 @@
+name: secure-hr-mcp
+
+services:
+  db:
+    image: postgres:16-alpine
+    environment:
+      POSTGRES_USER: postgres
+      POSTGRES_PASSWORD: ${POSTGRES_SUPERUSER_PASSWORD:?set POSTGRES_SUPERUSER_PASSWORD in .env}
+      POSTGRES_DB: ${POSTGRES_DB:-hr}
+      HR_OWNER_PASSWORD: ${HR_OWNER_PASSWORD:?set HR_OWNER_PASSWORD in .env}
+      HR_APP_PASSWORD: ${HR_APP_PASSWORD:?set HR_APP_PASSWORD in .env}
+    volumes:
+      - pgdata:/var/lib/postgresql/data
+      - ./docker/postgres/10-bootstrap.sh:/docker-entrypoint-initdb.d/10-bootstrap.sh:ro
+      - ./docker/postgres/roles.sql:/bootstrap/roles.sql:ro
+    # Bound to localhost only: never publish the database on all interfaces.
+    ports:
+      - "127.0.0.1:${POSTGRES_PORT:-5432}:5432"
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U postgres -d $${POSTGRES_DB}"]
+      interval: 5s
+      timeout: 3s
+      retries: 20
+
+volumes:
+  pgdata:
