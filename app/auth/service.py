@@ -55,6 +55,24 @@ class TokenPair:
     expires_in: int
     refresh_token: str
     refresh_expires_in: int
+    scope: str | None = None
+
+
+@dataclass(frozen=True)
+class VerifiedUser:
+    id: uuid.UUID
+    org_id: uuid.UUID
+    token_version: int
+
+
+@dataclass(frozen=True)
+class RotatedToken:
+    user_id: uuid.UUID
+    org_id: uuid.UUID
+    token_version: int
+    family_id: uuid.UUID
+    family_expires_at: datetime
+    scope: str | None
 
 
 def new_refresh_token() -> str:
@@ -77,7 +95,14 @@ class AuthService:
 
     # --- login ------------------------------------------------------------------
 
-    async def login(self, session: AsyncSession, *, login: str, password: str) -> TokenPair:
+    async def verify_credentials(
+        self, session: AsyncSession, *, login: str, password: str
+    ) -> VerifiedUser:
+        """Timing-safe credential check shared by /auth/login and /oauth/authorize.
+
+        On success the transaction is bound to the user's tenant, last_login_at is
+        updated and the hash is upgraded if parameters changed.
+        """
         rows = (await session.execute(_LOOKUP_LOGIN, {"login": login})).all()
         if len(rows) != 1:
             await asyncio.to_thread(self._hasher.dummy_verify, password)
@@ -91,32 +116,47 @@ class AuthService:
             raise InvalidCredentials(reason="user_disabled")
 
         await set_tenant_context(session, org_id=user.org_id, user_id=user.id)
-        now = self._clock()
-        values: dict[str, object] = {"last_login_at": now}
+        values: dict[str, object] = {"last_login_at": self._clock()}
         if self._hasher.needs_rehash(user.password_hash):
             values["password_hash"] = await asyncio.to_thread(self._hasher.hash, password)
         await session.execute(
             update(User).where(User.id == user.id, User.org_id == user.org_id).values(**values)
         )
-        return await self._issue_pair(
+        return VerifiedUser(user.id, user.org_id, user.token_version)
+
+    async def login(self, session: AsyncSession, *, login: str, password: str) -> TokenPair:
+        user = await self.verify_credentials(session, login=login, password=password)
+        return await self.issue_pair(
             session,
             user_id=user.id,
             org_id=user.org_id,
             token_version=user.token_version,
             family_id=uuid.uuid4(),
-            family_expires_at=now + timedelta(seconds=self._settings.refresh_token_ttl_s),
+            family_expires_at=self._clock() + timedelta(seconds=self._settings.refresh_token_ttl_s),
         )
 
     # --- refresh ------------------------------------------------------------------
 
-    async def refresh(self, session: AsyncSession, *, refresh_token: str) -> TokenPair:
+    async def rotate(
+        self,
+        session: AsyncSession,
+        *,
+        refresh_token: str,
+        audience: str,
+        client_id: str | None,
+    ) -> RotatedToken:
+        """Consume one refresh token (single use) with reuse detection.
+
+        The token must be bound to ``audience`` and ``client_id`` (None for API
+        tokens). Shared by /auth/refresh and the OAuth refresh_token grant.
+        """
         if not refresh_token.startswith(REFRESH_TOKEN_PREFIX):
             raise InvalidRefreshToken(reason="malformed")
         row = await token_repo.get_by_hash_for_update(session, hash_secret(refresh_token))
         if row is None:
             raise InvalidRefreshToken(reason="unknown")
-        if row.audience != self._settings.api_audience or row.client_id is not None:
-            raise InvalidRefreshToken(reason="wrong_audience")
+        if row.audience != audience or row.client_id != client_id:
+            raise InvalidRefreshToken(reason="wrong_audience_or_client")
         now = self._clock()
         if row.revoked_at is not None:
             raise InvalidRefreshToken(reason="revoked")
@@ -142,13 +182,29 @@ class AuthService:
             raise InvalidRefreshToken(reason="user_disabled")
 
         await token_repo.mark_used(session, row.id, now)
-        return await self._issue_pair(
-            session,
+        return RotatedToken(
             user_id=row.user_id,
             org_id=row.org_id,
             token_version=user.token_version,
             family_id=row.family_id,
             family_expires_at=row.expires_at,
+            scope=row.scope,
+        )
+
+    async def refresh(self, session: AsyncSession, *, refresh_token: str) -> TokenPair:
+        rotated = await self.rotate(
+            session,
+            refresh_token=refresh_token,
+            audience=self._settings.api_audience,
+            client_id=None,
+        )
+        return await self.issue_pair(
+            session,
+            user_id=rotated.user_id,
+            org_id=rotated.org_id,
+            token_version=rotated.token_version,
+            family_id=rotated.family_id,
+            family_expires_at=rotated.family_expires_at,
         )
 
     # --- logout / password ----------------------------------------------------------
@@ -214,7 +270,7 @@ class AuthService:
         )
         await token_repo.revoke_all_for_user(session, principal.user_id, self._clock())
 
-    async def _issue_pair(
+    async def issue_pair(
         self,
         session: AsyncSession,
         *,
@@ -223,23 +279,38 @@ class AuthService:
         token_version: int,
         family_id: uuid.UUID,
         family_expires_at: datetime,
+        audience: str | None = None,
+        access_ttl_s: int | None = None,
+        scopes: frozenset[str] | None = None,
+        client_id: str | None = None,
     ) -> TokenPair:
+        """Issue an access token plus a new refresh token in ``family_id``.
+
+        Defaults produce an API pair. MCP pairs pass the MCP audience, TTL,
+        granted scopes and client, which the refresh token is bound to.
+        """
+        audience = audience or self._settings.api_audience
         refresh_token = new_refresh_token()
+        scope_str = " ".join(sorted(scopes)) if scopes is not None else None
         await token_repo.insert_refresh_token(
             session,
             user_id=user_id,
             org_id=org_id,
             family_id=family_id,
             token_hash=hash_secret(refresh_token),
-            audience=self._settings.api_audience,
+            audience=audience,
             expires_at=family_expires_at,
+            client_id=client_id,
+            scope=scope_str,
         )
         access = self._tokens.issue_access_token(
             subject=user_id,
             org_id=org_id,
             token_version=token_version,
-            audience=self._settings.api_audience,
-            ttl_s=self._settings.access_token_ttl_s,
+            audience=audience,
+            ttl_s=access_ttl_s or self._settings.access_token_ttl_s,
+            scopes=scopes,
+            client_id=client_id,
         )
         remaining = int((family_expires_at - self._clock()).total_seconds())
         return TokenPair(
@@ -247,4 +318,5 @@ class AuthService:
             expires_in=access.expires_in,
             refresh_token=refresh_token,
             refresh_expires_in=max(remaining, 0),
+            scope=scope_str,
         )

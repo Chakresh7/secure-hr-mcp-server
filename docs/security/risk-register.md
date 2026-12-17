@@ -7,7 +7,7 @@ Maintained for the life of the project. Every change to a risk's status, conditi
 | R-01 | Access tokens stay valid until expiry after a single-session logout | Accepted (conditional) | Accepted | 3, 4, 5 | 2026-12-17 |
 | R-02 | RLS enforces tenant isolation only. Self-record ownership is enforced in the application (L3/L4) | Accepted (conditional) | Accepted | 7 | 2026-12-17 |
 | R-03 | Rate limiting is in-process and single-instance | Accepted (conditional) | Accepted for v1 only | 9 | 2026-12-17 |
-| R-04 | FastMCP behaviour not yet verified against the installed version | **Mandatory gate (G5). Not an accepted risk** | Open. Blocks Phase 5 → 6 | 5 | 2026-12-17 |
+| R-04 | FastMCP behaviour not yet verified against the installed version | **Mandatory gate (G5). Not an accepted risk** | **PASSED 2026-12-18** (G5.1–G5.4 match; G5.5 closed by approved revision R5-1) Blocks Phase 5 → 6 | 5 | 2026-12-17 |
 
 ---
 
@@ -32,6 +32,8 @@ Maintained for the life of the project. Every change to a risk's status, conditi
 | After a `role_permissions` change (migration helper): all holders' tokens → 401 | 4 |
 | After `deactivate_employee`: the target's API and MCP tokens → 401, and RT families revoked | 7 |
 | TTL validator rejects 60-min access tokens in non-dev settings | 3 |
+
+**Phase 5 (2026-12-18):** MCP side verified. A `token_version` bump (logout-all / role change) and user disable reject the SAME MCP token on its next request, mid-session (`tests/mcp/test_mcp_auth.py::test_revocation_takes_effect_mid_session`, `test_disabled_user_and_inactive_client`).
 
 **Test status (2026-12-18, Phase 3):** API-side tests implemented and passing: logout semantics, logout-all, password change, disable (user and admin-initiated), TTL validator. **Phase 4 (2026-12-18):** role assignment and revocation (old token → 401, refresh carries new permissions) and `role_permissions` mapping changes through `database/migration_helpers.py` (holders → 401, non-holders unaffected; works under forced RLS) are implemented and passing. MCP-side tests are due in Phase 5, deactivation in Phase 7.
 
@@ -90,4 +92,6 @@ Maintained for the life of the project. Every change to a risk's status, conditi
 
 **Status history.**
 - 2026-12-17: Open (gate defined).
+- 2026-12-18 (Phase 5): **Gate passed.** `HrTokenVerifier` implemented. The G5.5 gaps (no `exp`, multi-audience, wrong `typ`, missing `sub`/`jti`) plus missing `client_id`/`scope` all return 401 over live HTTP (`tests/mcp/test_mcp_auth.py`). Contract tests remain as upgrade regression tests.
+- 2026-12-18 (Phase 5): G5 executed (22 contract tests). G5.1–G5.4 match (G5.4 stronger: sessions are bound to the principal). **G5.5 differs:** FastMCP `JWTVerifier` accepts tokens without `exp`, multi-audience tokens, and ignores `typ`/`sub`/`jti`. Implementation stopped; revision R5-1 (own `TokenVerifier` using the shared strict validation) proposed in `docs/security/g5-verification.md`.
 - 2026-12-18: Phase 2 locked **fastmcp 4.2.10** (mcp SDK 2.3.0). The Phase 5 plan's API names were written against 2.x/3.x and are now explicitly unverified. G5 must check them against 4.2.10 (see `docs/framework-notes.md`).

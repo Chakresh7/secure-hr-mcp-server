@@ -8,6 +8,8 @@ Stand up the FastMCP server as an **OAuth 2.1 Resource Server** that only accept
 ## Prerequisites
 Phase 4 approved. `PrincipalLoader` and `PolicyEngine` exist.
 
+> **G5 result (2026-12-18):** G5.1–G5.4 match; **G5.5 differs** (FastMCP `JWTVerifier` accepts tokens without `exp`, multi-audience tokens, and ignores `typ`/`sub`/`jti`). **Revision R5-1, approved 2026-12-18 (Option A):** layer 0 uses our own `HrTokenVerifier(TokenVerifier)` built on the shared `core.security` validation (public keys from JWKS only), wrapped in `RemoteAuthProvider`. Details: [g5-verification.md](../security/g5-verification.md).
+
 ## Gate G5: FastMCP behaviour verification (risk register R-04)
 Mandatory. Phase 6 cannot start until **all** of G5.1–G5.5 in [risk-register.md](../security/risk-register.md#r-04-fastmcp-behaviour-verification-gate-g5) are verified against the installed FastMCP version:
 - [ ] G5.1 authentication ordering (L0 before handlers; L2 outcome reaches audit)

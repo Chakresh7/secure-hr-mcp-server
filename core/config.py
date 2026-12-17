@@ -13,7 +13,7 @@ from pathlib import Path
 from typing import Self
 from urllib.parse import urlsplit
 
-from pydantic import Field, SecretStr, model_validator
+from pydantic import Field, SecretStr, field_validator, model_validator
 from pydantic_settings import BaseSettings, SettingsConfigDict
 from sqlalchemy.engine import URL, make_url
 
@@ -76,6 +76,27 @@ class Settings(BaseSettings):
     mcp_refresh_token_ttl_s: int = Field(default=8 * 3_600, ge=300, le=30 * 86_400)
     jwt_leeway_s: int = Field(default=30, ge=0, le=60)
 
+    # --- OAuth 2.1 authorization server / MCP resource server (Phase 5) --------
+    #: JWKS URL the MCP server fetches keys from. May be an internal address (e.g.
+    #: http://api:8000/...). Defaults to the issuer's public JWKS URL.
+    jwks_uri: str | None = None
+    jwks_cache_ttl_s: int = Field(default=300, ge=10, le=86_400)
+    #: Unknown `kid` triggers at most one JWKS refetch per interval (anti kid-spray).
+    jwks_min_refresh_interval_s: int = Field(default=30, ge=1, le=3_600)
+    #: HMAC key for signed /oauth/authorize requests (>= 32 chars). Required outside
+    #: dev/test; generated per process in dev/test when unset.
+    oauth_request_key: SecretStr | None = None
+
+    @field_validator("oauth_request_key", mode="before")
+    @classmethod
+    def _empty_key_is_unset(cls, value: object) -> object:
+        return None if value in ("", None) else value
+
+    oauth_authorize_request_ttl_s: int = Field(default=300, ge=30, le=900)
+    oauth_code_ttl_s: int = Field(default=60, ge=10, le=600)
+    mcp_host: str = "127.0.0.1"
+    mcp_port: int = Field(default=8001, ge=1, le=65_535)
+
     # --- passwords --------------------------------------------------------------
     password_hash_time_cost: int = Field(default=3, ge=1, le=10)
     password_hash_memory_kib: int = Field(default=65_536, ge=8, le=1_048_576)
@@ -101,6 +122,10 @@ class Settings(BaseSettings):
     @property
     def is_production_like(self) -> bool:
         return self.environment in (Environment.STAGING, Environment.PRODUCTION)
+
+    @property
+    def effective_jwks_uri(self) -> str:
+        return self.jwks_uri or f"{self.oauth_issuer.rstrip('/')}/.well-known/jwks.json"
 
     def runtime_db_url(self) -> URL:
         return make_url(self.database_url.get_secret_value())
@@ -137,6 +162,13 @@ class Settings(BaseSettings):
     def _validate_tokens(self) -> None:
         if self.jwt_private_key_file is not None and self.jwt_private_key_pem is not None:
             raise ValueError("set only one of JWT_PRIVATE_KEY_FILE and JWT_PRIVATE_KEY_PEM")
+        if (
+            self.oauth_request_key is not None
+            and len(self.oauth_request_key.get_secret_value()) < 32
+        ):
+            raise ValueError("OAUTH_REQUEST_KEY must be at least 32 characters")
+        if self.is_production_like and self.oauth_request_key is None:
+            raise ValueError("OAUTH_REQUEST_KEY is required outside dev/test")
         if self.api_audience == self.mcp_resource_uri:
             raise ValueError("API_AUDIENCE and MCP_RESOURCE_URI must differ (ADR-03)")
         for name, value in (

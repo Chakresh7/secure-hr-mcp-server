@@ -2,7 +2,7 @@
 
 FastAPI (authorization server + admin API) and FastMCP (OAuth resource server) over PostgreSQL, with RBAC, record-level authorization and row-level security.
 
-> **Status: Phase 4 of 10 complete** (database; authentication; tenant-scoped user administration; central RBAC policy engine and role administration). The full README, with architecture diagrams, auth flows and role scenarios, is delivered in Phase 10. See [docs/implementation-plan/](docs/implementation-plan/README.md) for the plan and [docs/phase-reports/](docs/phase-reports/) for progress.
+> **Status: Phase 5 of 10 complete** (database; authentication; RBAC; OAuth 2.1 authorization server; MCP resource server with strict token verification; CLI client). The full README, with architecture diagrams, auth flows and role scenarios, is delivered in Phase 10. See [docs/implementation-plan/](docs/implementation-plan/README.md) for the plan and [docs/phase-reports/](docs/phase-reports/) for progress.
 
 ## Quick start
 
@@ -15,7 +15,25 @@ docker compose up -d --wait db
 uv run alembic upgrade head   # runs as the schema owner (MIGRATIONS_DATABASE_URL)
 uv run python -m scripts.seed # fictional data: Acme (360 users), Globex (23 users)
 uv run python -m scripts.gen_keys   # ES256 signing keys into ./secrets
-uv run uvicorn app.main:create_app --factory --port 8000
+uv run uvicorn app.main:create_app --factory --port 8000   # authorization server + API
+uv run python -m mcp_server                                # MCP server on :8001
+```
+
+Or the full stack in Docker (the MCP container holds no signing key):
+
+```bash
+uv run python -m scripts.gen_keys          # ./secrets/jwt_private.pem (git-ignored)
+docker compose up -d --wait                # db, migrate, api, mcp
+docker compose --profile demo run --rm seed
+```
+
+Connect with the CLI client (OAuth 2.1 + PKCE, browser sign-in on a loopback redirect):
+
+```bash
+uv run python -m mcp_client.client login [--scope "employee:read leave:read"]
+uv run python -m mcp_client.client whoami
+uv run python -m mcp_client.client tools
+uv run python -m mcp_client.client logout
 ```
 
 Try it:
@@ -41,7 +59,11 @@ Bootstrap an additional admin (the password comes from `CREATE_ADMIN_PASSWORD` o
 | GET | `/api/v1/admin/roles`, `/api/v1/admin/permissions` | `rbac:read` |
 | GET | `/api/v1/admin/users/{id}/permissions` | self always; others `rbac:read` |
 | PUT/DELETE | `/api/v1/admin/users/{id}/roles/{role}` | `role:manage`, own organization only |
-| GET | `/.well-known/jwks.json`, `/healthz`, `/readyz` | public |
+| GET | `/.well-known/jwks.json`, `/.well-known/oauth-authorization-server`, `/healthz`, `/readyz` | public |
+| GET/POST | `/oauth/authorize` (PKCE S256, login + consent) | public (OAuth) |
+| POST | `/oauth/token` (`authorization_code`, `refresh_token`), `/oauth/revoke` | public (OAuth) |
+
+MCP server (`:8001/mcp`, streamable HTTP): accepts only tokens with `aud` = `MCP_RESOURCE_URI`, verified by `HrTokenVerifier`. Protected resource metadata is at `/.well-known/oauth-protected-resource/mcp`. Tool so far: `whoami`.
 
 **Known limitation (risk R-01):** after a normal logout, the access token stays valid until it expires (at most 15 minutes). Logout-all, password change, disabling a user and role changes invalidate tokens immediately.
 

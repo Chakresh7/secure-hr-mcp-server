@@ -19,7 +19,7 @@ from domain.errors import RateLimited
 router = APIRouter(prefix="/auth", tags=["auth"])
 
 
-def _client_ip(request: Request) -> str:
+def client_ip(request: Request) -> str:
     # Proxy headers are NOT trusted (no X-Forwarded-For parsing) until a trusted
     # proxy list is configured; otherwise clients could spoof their rate-limit key.
     return request.client.host if request.client else "unknown"
@@ -37,7 +37,7 @@ async def _limit(services: AppServices, key: str, limit: int) -> None:
 async def login(
     body: LoginRequest, request: Request, services: ServicesDep, session: SessionDep
 ) -> TokenResponse:
-    ip = _client_ip(request)
+    ip = client_ip(request)
     settings = services.settings
     await _limit(services, f"login_ip:{ip}", settings.login_rate_limit_per_ip)
     await _limit(
@@ -59,7 +59,7 @@ async def refresh(
     body: RefreshRequest, request: Request, services: ServicesDep, session: SessionDep
 ) -> TokenResponse:
     await _limit(
-        services, f"refresh_ip:{_client_ip(request)}", services.settings.refresh_rate_limit_per_ip
+        services, f"refresh_ip:{client_ip(request)}", services.settings.refresh_rate_limit_per_ip
     )
     pair = await services.auth.refresh(session, refresh_token=body.refresh_token.get_secret_value())
     return TokenResponse(

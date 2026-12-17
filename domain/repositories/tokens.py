@@ -10,7 +10,7 @@ from datetime import datetime
 from sqlalchemy import insert, select, update
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from database.models import RefreshToken
+from database.models import OAuthAuthorizationCode, OAuthClient, RefreshToken
 
 
 async def insert_refresh_token(
@@ -80,3 +80,61 @@ async def revoke_all_for_user(session: AsyncSession, user_id: uuid.UUID, now: da
         .values(revoked_at=now)
     )
     return int(result.rowcount)  # type: ignore[attr-defined]
+
+
+# --- OAuth clients and authorization codes -----------------------------------------
+
+
+async def get_client(session: AsyncSession, client_id: str) -> OAuthClient | None:
+    return (
+        await session.execute(select(OAuthClient).where(OAuthClient.client_id == client_id))
+    ).scalar_one_or_none()
+
+
+async def insert_authorization_code(
+    session: AsyncSession,
+    *,
+    code_hash: bytes,
+    client_id: str,
+    user_id: uuid.UUID,
+    org_id: uuid.UUID,
+    redirect_uri: str,
+    code_challenge: str,
+    scope: str,
+    resource: str,
+    expires_at: datetime,
+) -> None:
+    await session.execute(
+        insert(OAuthAuthorizationCode).values(
+            code_hash=code_hash,
+            client_id=client_id,
+            user_id=user_id,
+            org_id=org_id,
+            redirect_uri=redirect_uri,
+            code_challenge=code_challenge,
+            code_challenge_method="S256",
+            scope=scope,
+            resource=resource,
+            expires_at=expires_at,
+        )
+    )
+
+
+async def get_code_for_update(
+    session: AsyncSession, code_hash: bytes
+) -> OAuthAuthorizationCode | None:
+    return (
+        await session.execute(
+            select(OAuthAuthorizationCode)
+            .where(OAuthAuthorizationCode.code_hash == code_hash)
+            .with_for_update()
+        )
+    ).scalar_one_or_none()
+
+
+async def mark_code_used(session: AsyncSession, code_hash: bytes, now: datetime) -> None:
+    await session.execute(
+        update(OAuthAuthorizationCode)
+        .where(OAuthAuthorizationCode.code_hash == code_hash)
+        .values(used_at=now)
+    )

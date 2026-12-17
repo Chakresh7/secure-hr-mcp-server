@@ -181,8 +181,10 @@ class TokenService:
     ) -> None:
         self._keyring = keyring
         self._issuer = issuer
-        self._leeway = leeway_s
         self._clock = clock
+        self._validator = TokenValidator(
+            lambda: keyring.verification_keys, issuer=issuer, leeway_s=leeway_s
+        )
 
     @property
     def issuer(self) -> str:
@@ -238,6 +240,28 @@ class TokenService:
         return IssuedToken(token=token, expires_in=ttl_s, claims=claims)
 
     def decode(self, token: str, *, audience: str) -> AccessClaims:
+        return self._validator.decode(token, audience=audience)
+
+
+class TokenValidator:
+    """Strict access-token validation with PUBLIC keys only.
+
+    Shared by FastAPI (keys from its own key ring) and the MCP server (keys from
+    the AS JWKS), so both enforce exactly the same rules (Gate G5, revision R5-1).
+    """
+
+    def __init__(
+        self,
+        keys: Callable[[], Mapping[str, ec.EllipticCurvePublicKey]],
+        *,
+        issuer: str,
+        leeway_s: int,
+    ) -> None:
+        self._keys = keys
+        self._issuer = issuer
+        self._leeway = leeway_s
+
+    def decode(self, token: str, *, audience: str) -> AccessClaims:
         try:
             header = jwt.get_unverified_header(token)
         except jwt.PyJWTError as exc:
@@ -249,7 +273,7 @@ class TokenService:
         if _FORBIDDEN_HEADERS & header.keys():
             raise TokenError("forbidden_header")
         kid = header.get("kid")
-        key = self._keyring.verification_keys.get(kid) if isinstance(kid, str) else None
+        key = self._keys().get(kid) if isinstance(kid, str) else None
         if key is None:
             raise TokenError("unknown_kid")
 
@@ -310,6 +334,46 @@ def _parse_claims(payload: Mapping[str, Any], audience: str) -> AccessClaims:
         client_id=client_id,
         raw=dict(payload),
     )
+
+
+def peek_kid(token: str) -> str | None:
+    """The unverified `kid` header, used only to pick a key. Never trusted otherwise."""
+    try:
+        kid = jwt.get_unverified_header(token).get("kid")
+    except jwt.PyJWTError:
+        return None
+    return kid if isinstance(kid, str) and 0 < len(kid) <= 128 else None
+
+
+def public_keys_from_jwks(document: Mapping[str, Any]) -> dict[str, ec.EllipticCurvePublicKey]:
+    """Parse a JWKS document, keeping only ES256 (P-256) signing keys.
+
+    A key is accepted only if its `kid` equals its own RFC 7638 thumbprint, so a
+    tampered document cannot attach a known `kid` to a different key.
+    """
+    keys: dict[str, ec.EllipticCurvePublicKey] = {}
+    entries = document.get("keys")
+    if not isinstance(entries, list):
+        return keys
+    for entry in entries:
+        if not isinstance(entry, dict):
+            continue
+        if entry.get("kty") != "EC" or entry.get("crv") != "P-256":
+            continue
+        if entry.get("use", "sig") != "sig" or entry.get("alg", ALGORITHM) != ALGORITHM:
+            continue
+        if any(private in entry for private in ("d", "p", "q")):
+            continue  # never accept private key material from a JWKS
+        try:
+            key = ECAlgorithm.from_jwk(json.dumps({k: entry[k] for k in ("kty", "crv", "x", "y")}))
+        except (KeyError, ValueError, jwt.PyJWTError):
+            continue
+        if not isinstance(key, ec.EllipticCurvePublicKey):
+            continue
+        kid = jwk_thumbprint(key)
+        if entry.get("kid") == kid:
+            keys[kid] = key
+    return keys
 
 
 def hash_secret(secret: str) -> bytes:

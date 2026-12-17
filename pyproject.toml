@@ -18,6 +18,7 @@ dependencies = [
     "structlog",
     "httpx",
     "email-validator>=2.4.0",
+    "python-multipart>=0.0.36",
 ]
 
 [dependency-groups]
@@ -53,7 +54,7 @@ ignore = ["PLR0913", "PLR2004", "S101"]
 python_version = "3.12"
 strict = true
 plugins = ["pydantic.mypy"]
-packages = ["app", "core", "database", "domain", "scripts"]
+packages = ["app", "core", "database", "domain", "mcp_client", "mcp_server", "scripts"]
 
 [[tool.mypy.overrides]]
 module = ["testcontainers.*", "asyncpg.*"]
@@ -71,7 +72,7 @@ markers = [
 addopts = "-ra --strict-markers"
 
 [tool.importlinter]
-root_packages = ["app", "core", "database", "domain"]
+root_packages = ["app", "core", "database", "domain", "mcp_server"]
 include_external_packages = true
 
 [[tool.importlinter.contracts]]
@@ -82,12 +83,17 @@ forbidden_modules = ["fastapi", "fastmcp", "starlette"]
 allow_indirect_imports = true
 
 [[tool.importlinter.contracts]]
-name = "layered architecture: app -> domain -> database -> core"
+name = "layered architecture: (app | mcp_server) -> domain -> database -> core"
 type = "layers"
-layers = ["app", "domain", "database", "core"]
+layers = ["app | mcp_server", "domain", "database", "core"]
 
 [tool.coverage.run]
 # SQLAlchemy asyncio switches greenlets; without this, lines after an await are lost.
 concurrency = ["greenlet", "thread"]
 branch = true
-source = ["app", "core", "database", "domain", "scripts"]
+source = ["app", "core", "database", "domain", "mcp_server", "scripts"]
+
+[[tool.importlinter.contracts]]
+name = "transports are independent: FastAPI app and MCP server never import each other"
+type = "independence"
+modules = ["app", "mcp_server"]
