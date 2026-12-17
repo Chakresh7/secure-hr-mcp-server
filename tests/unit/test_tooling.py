@@ -11,6 +11,7 @@ import pytest
 from cryptography.hazmat.primitives import serialization
 from cryptography.hazmat.primitives.asymmetric import ec
 
+from core.security import jwk_thumbprint
 from scripts.gen_keys import generate
 
 
@@ -27,6 +28,6 @@ def test_gen_keys_writes_p256_keypair_and_refuses_overwrite(tmp_path: Path) -> N
     )
     assert isinstance(private, ec.EllipticCurvePrivateKey)
     assert private.curve.name == "secp256r1"
-    assert (tmp_path / "jwt_kid.txt").read_text() == kid
+    assert kid == jwk_thumbprint(private.public_key())
     with pytest.raises(FileExistsError):
         generate(tmp_path)

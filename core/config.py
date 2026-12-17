@@ -9,7 +9,9 @@ from __future__ import annotations
 
 from enum import StrEnum
 from functools import lru_cache
+from pathlib import Path
 from typing import Self
+from urllib.parse import urlsplit
 
 from pydantic import Field, SecretStr, model_validator
 from pydantic_settings import BaseSettings, SettingsConfigDict
@@ -27,6 +29,13 @@ class Environment(StrEnum):
 _FORBIDDEN_RUNTIME_USERS = frozenset({"postgres"})
 _REQUIRED_DRIVER = "postgresql+asyncpg"
 _MIN_DEMO_PASSWORD_LENGTH = 12
+#: Risk register R-01: maximum access-token lifetimes outside dev.
+MAX_API_ACCESS_TTL_S = 900
+MAX_MCP_ACCESS_TTL_S = 600
+#: OWASP minimum argon2id parameters enforced in staging/production.
+_MIN_ARGON2_MEMORY_KIB = 19_456
+_MIN_ARGON2_TIME_COST = 2
+_LOCAL_HOSTS = frozenset({"localhost", "127.0.0.1", "::1"})
 
 
 class Settings(BaseSettings):
@@ -39,15 +48,47 @@ class Settings(BaseSettings):
 
     environment: Environment = Environment.DEV
 
+    # --- database -------------------------------------------------------------
     # Runtime connection: least-privilege role (hr_app), subject to RLS.
     database_url: SecretStr
     # Migration/seed connection: schema owner role (hr_owner).
     migrations_database_url: SecretStr
-
     db_pool_size: int = Field(default=10, ge=1, le=100)
     db_max_overflow: int = Field(default=5, ge=0, le=100)
     db_pool_timeout_s: float = Field(default=10.0, gt=0, le=120)
     db_echo: bool = False
+
+    # --- tokens (ADR-02, ADR-03) ----------------------------------------------
+    #: Public issuer URL: goes into `iss` and the AS metadata.
+    oauth_issuer: str = "http://127.0.0.1:8000"
+    #: Audience of API access tokens.
+    api_audience: str = "hr-api"
+    #: Canonical MCP endpoint URL: audience of MCP access tokens (RFC 8707).
+    mcp_resource_uri: str = "http://127.0.0.1:8001/mcp"
+    #: ES256 private key: a PEM file path or the PEM itself (exactly one).
+    jwt_private_key_file: Path | None = None
+    jwt_private_key_pem: SecretStr | None = None
+    #: Public keys of retired signing keys still accepted for verification.
+    jwt_previous_public_key_files: list[Path] = Field(default_factory=list)
+    access_token_ttl_s: int = Field(default=900, ge=60, le=86_400)
+    mcp_access_token_ttl_s: int = Field(default=600, ge=60, le=86_400)
+    refresh_token_ttl_s: int = Field(default=7 * 86_400, ge=300, le=90 * 86_400)
+    mcp_refresh_token_ttl_s: int = Field(default=8 * 3_600, ge=300, le=30 * 86_400)
+    jwt_leeway_s: int = Field(default=30, ge=0, le=60)
+
+    # --- passwords --------------------------------------------------------------
+    password_hash_time_cost: int = Field(default=3, ge=1, le=10)
+    password_hash_memory_kib: int = Field(default=65_536, ge=8, le=1_048_576)
+    password_hash_parallelism: int = Field(default=4, ge=1, le=16)
+
+    # --- rate limiting (in-process, single instance: risk register R-03) -------
+    login_rate_limit_per_user: int = Field(default=5, ge=1)
+    login_rate_limit_per_ip: int = Field(default=20, ge=1)
+    refresh_rate_limit_per_ip: int = Field(default=60, ge=1)
+    rate_limit_window_s: int = Field(default=60, ge=1, le=3_600)
+
+    # --- HTTP -----------------------------------------------------------------
+    cors_allowed_origins: list[str] = Field(default_factory=list)
 
     # Password for the named demo users created by scripts/seed.py. Optional: without
     # it, demo users get an unusable password.
@@ -57,6 +98,10 @@ class Settings(BaseSettings):
     def is_dev(self) -> bool:
         return self.environment is Environment.DEV
 
+    @property
+    def is_production_like(self) -> bool:
+        return self.environment in (Environment.STAGING, Environment.PRODUCTION)
+
     def runtime_db_url(self) -> URL:
         return make_url(self.database_url.get_secret_value())
 
@@ -65,15 +110,21 @@ class Settings(BaseSettings):
 
     @model_validator(mode="after")
     def _validate_security(self) -> Self:
+        self._validate_database()
+        self._validate_tokens()
+        self._validate_passwords()
+        if any(origin.strip() == "*" for origin in self.cors_allowed_origins):
+            raise ValueError("CORS_ALLOWED_ORIGINS must list explicit origins, not '*'")
+        return self
+
+    def _validate_database(self) -> None:
         runtime = self.runtime_db_url()
         migrations = self.migrations_db_url()
-
         for name, url in (("DATABASE_URL", runtime), ("MIGRATIONS_DATABASE_URL", migrations)):
             if url.drivername != _REQUIRED_DRIVER:
                 raise ValueError(f"{name} must use the '{_REQUIRED_DRIVER}' driver")
             if not url.username:
                 raise ValueError(f"{name} must specify a database user")
-
         if not self.is_dev:
             if runtime.username in _FORBIDDEN_RUNTIME_USERS:
                 raise ValueError("DATABASE_URL must not use a superuser outside dev")
@@ -83,6 +134,43 @@ class Settings(BaseSettings):
                     "MIGRATIONS_DATABASE_URL outside dev; RLS does not bind table owners"
                 )
 
+    def _validate_tokens(self) -> None:
+        if self.jwt_private_key_file is not None and self.jwt_private_key_pem is not None:
+            raise ValueError("set only one of JWT_PRIVATE_KEY_FILE and JWT_PRIVATE_KEY_PEM")
+        if self.api_audience == self.mcp_resource_uri:
+            raise ValueError("API_AUDIENCE and MCP_RESOURCE_URI must differ (ADR-03)")
+        for name, value in (
+            ("OAUTH_ISSUER", self.oauth_issuer),
+            ("MCP_RESOURCE_URI", self.mcp_resource_uri),
+        ):
+            parts = urlsplit(value)
+            if parts.scheme not in ("http", "https") or not parts.hostname:
+                raise ValueError(f"{name} must be an absolute http(s) URL")
+            if (
+                self.is_production_like
+                and parts.scheme != "https"
+                and parts.hostname not in _LOCAL_HOSTS
+            ):
+                raise ValueError(f"{name} must use https outside dev/test")
+        if not self.is_dev:
+            # Risk register R-01, condition 1.
+            if self.access_token_ttl_s > MAX_API_ACCESS_TTL_S:
+                raise ValueError(
+                    f"ACCESS_TOKEN_TTL_S must be <= {MAX_API_ACCESS_TTL_S} outside dev"
+                )
+            if self.mcp_access_token_ttl_s > MAX_MCP_ACCESS_TTL_S:
+                raise ValueError(
+                    f"MCP_ACCESS_TOKEN_TTL_S must be <= {MAX_MCP_ACCESS_TTL_S} outside dev"
+                )
+
+    def _validate_passwords(self) -> None:
+        if self.is_production_like and (
+            self.password_hash_memory_kib < _MIN_ARGON2_MEMORY_KIB
+            or self.password_hash_time_cost < _MIN_ARGON2_TIME_COST
+        ):
+            raise ValueError("argon2 parameters below the OWASP minimum (m=19456 KiB, t=2)")
+        if self.password_hash_memory_kib < 8 * self.password_hash_parallelism:
+            raise ValueError("PASSWORD_HASH_MEMORY_KIB must be >= 8 * parallelism")
         if (
             self.seed_demo_password is not None
             and len(self.seed_demo_password.get_secret_value()) < _MIN_DEMO_PASSWORD_LENGTH
@@ -90,7 +178,6 @@ class Settings(BaseSettings):
             raise ValueError(
                 f"SEED_DEMO_PASSWORD must be at least {_MIN_DEMO_PASSWORD_LENGTH} characters"
             )
-        return self
 
 
 @lru_cache(maxsize=1)

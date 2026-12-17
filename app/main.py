@@ -1,0 +1,62 @@
+"""FastAPI application factory (Authorization Server + admin API).
+
+Run:  uv run uvicorn app.main:create_app --factory --port 8000
+"""
+
+from __future__ import annotations
+
+from collections.abc import AsyncIterator
+from contextlib import asynccontextmanager
+
+from fastapi import FastAPI
+from fastapi.middleware.cors import CORSMiddleware
+
+from app.api.errors import install_exception_handlers
+from app.api.middleware import BaselineSecurityHeadersMiddleware, RequestIdMiddleware
+from app.api.routes import admin_users, auth, public
+from app.services import AppServices
+from core.config import Settings, get_settings
+from core.security import Clock, utc_now
+
+API_PREFIX = "/api/v1"
+
+
+def create_app(settings: Settings | None = None, *, clock: Clock = utc_now) -> FastAPI:
+    settings = settings or get_settings()
+    # Built eagerly so a missing/invalid signing key fails at startup, not on first login.
+    services = AppServices.build(settings, clock=clock)
+
+    @asynccontextmanager
+    async def lifespan(_: FastAPI) -> AsyncIterator[None]:
+        try:
+            yield
+        finally:
+            await services.engine.dispose()
+
+    app = FastAPI(
+        title="Secure HR API",
+        version="0.3.0",
+        lifespan=lifespan,
+        # Interactive docs only in dev: no schema disclosure elsewhere.
+        openapi_url="/openapi.json" if settings.is_dev else None,
+        docs_url="/docs" if settings.is_dev else None,
+        redoc_url=None,
+    )
+    app.state.services = services
+
+    install_exception_handlers(app)
+    if settings.cors_allowed_origins:
+        app.add_middleware(
+            CORSMiddleware,
+            allow_origins=settings.cors_allowed_origins,
+            allow_credentials=False,
+            allow_methods=["GET", "POST", "PATCH", "PUT", "DELETE"],
+            allow_headers=["Authorization", "Content-Type", "X-Request-ID"],
+        )
+    app.add_middleware(BaselineSecurityHeadersMiddleware)
+    app.add_middleware(RequestIdMiddleware)
+
+    app.include_router(public.router)
+    app.include_router(auth.router, prefix=API_PREFIX)
+    app.include_router(admin_users.router, prefix=API_PREFIX)
+    return app

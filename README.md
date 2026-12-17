@@ -2,9 +2,9 @@
 
 FastAPI (authorization server + admin API) and FastMCP (OAuth resource server) over PostgreSQL, with RBAC, record-level authorization and row-level security.
 
-> **Status: Phase 2 of 10 complete** (database schema, migrations, seed). The full README, with architecture diagrams, auth flows and role scenarios, is delivered in Phase 10. See [docs/implementation-plan/](docs/implementation-plan/README.md) for the plan and [docs/phase-reports/](docs/phase-reports/) for progress.
+> **Status: Phase 3 of 10 complete** (database; FastAPI authentication and tenant-scoped user administration). The full README, with architecture diagrams, auth flows and role scenarios, is delivered in Phase 10. See [docs/implementation-plan/](docs/implementation-plan/README.md) for the plan and [docs/phase-reports/](docs/phase-reports/) for progress.
 
-## Quick start (database)
+## Quick start
 
 Requires Python 3.12, [uv](https://docs.astral.sh/uv/) and Docker.
 
@@ -14,8 +14,33 @@ cp .env.example .env          # then replace every password
 docker compose up -d --wait db
 uv run alembic upgrade head   # runs as the schema owner (MIGRATIONS_DATABASE_URL)
 uv run python -m scripts.seed # fictional data: Acme (360 users), Globex (23 users)
-uv run python -m scripts.gen_keys   # ES256 signing keys into ./secrets (used from Phase 3)
+uv run python -m scripts.gen_keys   # ES256 signing keys into ./secrets
+uv run uvicorn app.main:create_app --factory --port 8000
 ```
+
+Try it:
+
+```bash
+curl -s -X POST localhost:8000/api/v1/auth/login -H 'content-type: application/json' \
+     -d '{"username":"alice.employee","password":"<SEED_DEMO_PASSWORD>"}'
+curl -s localhost:8000/api/v1/auth/me -H "Authorization: Bearer <access_token>"
+```
+
+Bootstrap an additional admin (the password comes from `CREATE_ADMIN_PASSWORD` or a prompt):
+`uv run python -m scripts.create_admin --org acme --username root.admin --email root.admin@acme.example`
+
+## API (Phase 3)
+
+| Method | Path | Auth |
+|--------|------|------|
+| POST | `/api/v1/auth/login` | public, rate-limited |
+| POST | `/api/v1/auth/refresh` | refresh token (rotated, reuse-detected) |
+| POST | `/api/v1/auth/logout`, `/logout-all`, `/change-password` | bearer |
+| GET | `/api/v1/auth/me` | bearer |
+| POST/GET/PATCH | `/api/v1/admin/users[/{id}[/disable]]` | `user:manage`, own organization only |
+| GET | `/.well-known/jwks.json`, `/healthz`, `/readyz` | public |
+
+**Known limitation (risk R-01):** after a normal logout, the access token stays valid until it expires (at most 15 minutes). Logout-all, password change, disabling a user and role changes invalidate tokens immediately.
 
 Demo users (password = `SEED_DEMO_PASSWORD`): `alice.employee`, `harry.hr`, `ada.admin` (Acme), and `gina.employee`, `gus.hr`, `greta.admin` (Globex).
 

@@ -52,11 +52,11 @@ flowchart TD
 3. Update services: `scope = engine.authorize_action(principal, Action.X, target)` → repository → DTO tier chosen by permission.
 4. Relax the Phase 6 temporary restrictions: `get_employee` gate back to `employee:read` (self allowed via the rule).
 5. `database/session.py`: `set_tenant_context()` implementation, wired into the API dependency and MCP session middleware.
-6. Migration `0006_enable_rls`: policies, `FORCE ROW LEVEL SECURITY`, and verification that `hr_app` lacks BYPASSRLS.
+6. Migration `0007_enable_rls`: policies, `FORCE ROW LEVEL SECURITY`, and verification that `hr_app` lacks BYPASSRLS.
 7. Security test suite (below), driven by a declarative matrix file `tests/security/access_matrix.py`.
 
 ## Files created / modified
-`domain/policies/{scope.py,rules/*.py}`, `domain/repositories/*.py`, `domain/services/*.py`, `domain/dto/*.py`, `database/session.py`, `app/api/dependencies/db.py`, `mcp_server/middleware/session.py`, `migrations/versions/0006_enable_rls.py`, `tests/security/{access_matrix.py,test_idor.py,test_cross_tenant.py,test_rls.py,test_privilege_escalation.py,test_redaction.py}`.
+`domain/policies/{scope.py,rules/*.py}`, `domain/repositories/*.py`, `domain/services/*.py`, `domain/dto/*.py`, `database/session.py`, `app/api/dependencies/db.py`, `mcp_server/middleware/session.py`, `migrations/versions/0007_enable_rls.py`, `tests/security/{access_matrix.py,test_idor.py,test_cross_tenant.py,test_rls.py,test_privilege_escalation.py,test_redaction.py}`.
 
 ## Tests (resource-level tests from project.md §11, and more)
 **Matrix-driven** (`access_matrix.py`): for every **MCP tool/resource and every FastAPI route** that takes a target × actor ∈ {employee, hr, admin} × target ∈ {self, same-org other, other-org} → expected ∈ {ok, not_found, forbidden}. Generates ~250 cases. MCP cases run over real streamable HTTP and API cases over httpx, all against real Postgres. The same matrix also drives the discovery-set tests (Phase 6).

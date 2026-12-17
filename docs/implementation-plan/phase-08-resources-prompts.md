@@ -35,7 +35,7 @@ Phase 7 approved. Scoped services and DTOs exist.
 | **Prompt arguments are typed and length-bounded.** User-supplied text is embedded inside clearly delimited blocks (`<user_question>…</user_question>`) | Reduces prompt-injection surface in templates. |
 
 ## Tasks
-1. Migration `0007_org_policies` + seed policy documents for both orgs (fictional content).
+1. Migration `0008_org_policies` + seed policy documents for both orgs (fictional content).
 2. `domain/services/policy_doc_service.py`.
 3. `mcp_server/policies/registry.py`: add resource and prompt registries + coverage check.
 4. `mcp_server/resources/{profile,employees,departments,policies}.py`.
@@ -43,7 +43,7 @@ Phase 7 approved. Scoped services and DTOs exist.
 6. Extend `mcp_client`: `resources`, `read <uri>`, `prompts`, `prompt <name> --args`.
 
 ## Files created / modified
-`migrations/versions/0007_org_policies.py`, `database/models/org_policy.py`, `domain/services/policy_doc_service.py`, `mcp_server/resources/*.py`, `mcp_server/prompts/*.py`, `mcp_server/policies/registry.py`, `mcp_server/server.py`, `mcp_client/client.py`, `tests/mcp/test_resources.py`, `tests/mcp/test_prompts.py`, `tests/security/test_resource_authz.py`.
+`migrations/versions/0008_org_policies.py`, `database/models/org_policy.py`, `domain/services/policy_doc_service.py`, `mcp_server/resources/*.py`, `mcp_server/prompts/*.py`, `mcp_server/policies/registry.py`, `mcp_server/server.py`, `mcp_client/client.py`, `tests/mcp/test_resources.py`, `tests/mcp/test_prompts.py`, `tests/security/test_resource_authz.py`.
 
 ## Tests
 | Test | Expected |

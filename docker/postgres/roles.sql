@@ -17,8 +17,10 @@ CREATE ROLE hr_app LOGIN PASSWORD :'app_password'
 CREATE ROLE hr_auth NOLOGIN
     NOSUPERUSER NOCREATEDB NOCREATEROLE NOREPLICATION NOBYPASSRLS;
 
--- hr_owner must be able to SET ROLE hr_auth to create objects owned by it.
-GRANT hr_auth TO hr_owner;
+-- hr_owner may SET ROLE hr_auth (migrations create/drop the function as it) but must
+-- NOT inherit its privileges: hr_auth's cross-tenant SELECT policy on users would
+-- otherwise apply to hr_owner too and undermine FORCE ROW LEVEL SECURITY.
+GRANT hr_auth TO hr_owner WITH INHERIT FALSE, SET TRUE;
 
 -- Bound runaway queries from the runtime role (DoS hardening).
 ALTER ROLE hr_app SET statement_timeout = '5s';
