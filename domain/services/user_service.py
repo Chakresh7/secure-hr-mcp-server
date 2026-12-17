@@ -23,10 +23,11 @@ from core.passwords import PasswordHasherService, PasswordPolicyError, validate_
 from core.security import utc_now
 from database.models import Role, User, UserRole
 from domain.errors import Conflict, InvalidArgument, NotFound
-from domain.policies.guards import ensure_permissions
 from domain.policies.permissions import Permission, RoleName
+from domain.policies.registry import POLICY
 from domain.principal import Principal
 from domain.repositories import tokens as token_repo
+from domain.services.rbac_service import ensure_admin_remains
 
 MAX_PAGE_SIZE = 100
 
@@ -93,7 +94,7 @@ class UserService:
         email: str,
         password: str,
     ) -> UserRecord:
-        ensure_permissions(principal, Permission.USER_MANAGE)
+        POLICY.authorize(principal, Permission.USER_MANAGE)
         try:
             validate_new_password(password, username=username, email=email)
         except PasswordPolicyError as exc:
@@ -139,7 +140,7 @@ class UserService:
         after_username: str | None = None,
         active: bool | None = None,
     ) -> UserPage:
-        ensure_permissions(principal, Permission.USER_MANAGE)
+        POLICY.authorize(principal, Permission.USER_MANAGE)
         limit = max(1, min(limit, MAX_PAGE_SIZE))
         query = _base_query(principal.org_id).order_by(User.username).limit(limit + 1)
         if after_username is not None:
@@ -154,7 +155,7 @@ class UserService:
     async def get_user(
         self, session: AsyncSession, principal: Principal, user_id: uuid.UUID
     ) -> UserRecord:
-        ensure_permissions(principal, Permission.USER_MANAGE)
+        POLICY.authorize(principal, Permission.USER_MANAGE)
         return await self._get_in_org(session, principal.org_id, user_id)
 
     async def update_user(
@@ -166,7 +167,7 @@ class UserService:
         username: str | None = None,
         email: str | None = None,
     ) -> UserRecord:
-        ensure_permissions(principal, Permission.USER_MANAGE)
+        POLICY.authorize(principal, Permission.USER_MANAGE)
         values = {k: v for k, v in {"username": username, "email": email}.items() if v is not None}
         if not values:
             raise InvalidArgument("Nothing to update.")
@@ -187,9 +188,11 @@ class UserService:
         self, session: AsyncSession, principal: Principal, user_id: uuid.UUID
     ) -> UserRecord:
         """Disable an account and invalidate all of its tokens immediately (R-01)."""
-        ensure_permissions(principal, Permission.USER_MANAGE)
+        POLICY.authorize(principal, Permission.USER_MANAGE)
         if user_id == principal.user_id:
             raise Conflict("You cannot disable your own account.")
+        # Never leave the organization without an active administrator (race-free).
+        await ensure_admin_remains(session, org_id=principal.org_id, removing=user_id)
         result = await session.execute(
             update(User)
             .where(User.id == user_id, User.org_id == principal.org_id)
