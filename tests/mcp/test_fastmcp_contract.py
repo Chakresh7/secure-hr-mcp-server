@@ -151,7 +151,7 @@ async def test_g5_2_unauthorized_tools_are_hidden_and_uncallable(
 
     await rpc.initialize(plain)
     listed = await rpc.request("tools/list", {}, token=plain)
-    assert _names(listed.result["tools"]) == {"whoami"}
+    assert _names(listed.result["tools"]) == {"whoami", "explode"}
 
     called = await rpc.request("tools/call", {"name": "secret", "arguments": {}}, token=plain)
     missing = await rpc.request(
@@ -165,7 +165,7 @@ async def test_g5_2_unauthorized_tools_are_hidden_and_uncallable(
 
     await rpc.initialize(privileged)
     listed = await rpc.request("tools/list", {}, token=privileged)
-    assert _names(listed.result["tools"]) == {"whoami", "secret"}
+    assert _names(listed.result["tools"]) == {"whoami", "secret", "explode"}
     allowed = await rpc.request("tools/call", {"name": "secret", "arguments": {}}, token=privileged)
     assert "classified" in str(allowed.result)
 
@@ -343,3 +343,21 @@ async def test_gap_token_type_and_required_claims_are_not_checked(
     """GAP: `typ` is ignored and `sub`/`jti`/`iat` are optional."""
     token = raw(keys[0], base_claims(server, sub=None, jti=None, iat=None), typ="JWT")
     assert (await rpc.initialize(token)).status == 200
+
+
+# --- Phase 6 finding: tool exceptions reach middleware only as a MASKED ToolError ----------
+
+
+async def test_tool_exceptions_reach_middleware_as_masked_tool_error(
+    rpc: RawMcp, server: ContractServer, keys: tuple[ec.EllipticCurvePrivateKey, ...]
+) -> None:
+    """The original exception type and message never reach middleware: FastMCP wraps
+    them in a masked ToolError first. Domain errors must therefore be translated at
+    the tool boundary (secured_tool); middleware still sees a failure (rollback)."""
+    token = mint(server, keys[0])
+    await rpc.initialize(token)
+    server.recorder.calls.clear()
+    result = await rpc.request("tools/call", {"name": "explode", "arguments": {}}, token=token)
+    assert result.result["isError"] is True
+    assert "internal detail" not in str(result.body)  # masked for the client
+    assert server.recorder.calls == [("explode", "ToolError")]  # not ValueError

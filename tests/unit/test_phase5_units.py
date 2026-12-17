@@ -10,14 +10,16 @@ from typing import Any
 
 import pytest
 from cryptography.hazmat.primitives.asymmetric import ec
+from fastmcp import FastMCP
 from fastmcp.exceptions import ToolError
 
 from app.auth.oauth import OAuthError, RequestSigner, pkce_matches, redirect_uri_allowed
 from core.security import KeyRing, jwk_thumbprint, public_keys_from_jwks
 from domain.errors import Forbidden
 from mcp_client.oauth import new_pkce
+from mcp_server import context as request_ctx
 from mcp_server.auth.jwks import JwksCache, JwksUnavailable
-from mcp_server.middleware.request_context import DomainErrorMiddleware
+from mcp_server.policies.registry import secured_tool
 
 
 def _jwks(*keys: ec.EllipticCurvePrivateKey) -> dict[str, Any]:
@@ -166,12 +168,39 @@ def test_request_signer() -> None:
 # --- MCP error mapping ----------------------------------------------------------------------------
 
 
-async def test_domain_errors_become_safe_tool_errors() -> None:
-    async def call_next(_: Any) -> Any:
-        raise Forbidden(reason="missing_permission:audit:read secret-internal-detail")
+class _FakeSession:
+    def __init__(self) -> None:
+        self.rolled_back = 0
 
-    with pytest.raises(ToolError) as info:
-        await DomainErrorMiddleware().on_call_tool(None, call_next)  # type: ignore[arg-type]
-    message = str(info.value)
-    assert message.startswith("forbidden:")
-    assert "secret-internal-detail" not in message
+    async def rollback(self) -> None:
+        self.rolled_back += 1
+
+
+@pytest.mark.parametrize(
+    ("raised", "expected"),
+    [
+        (Forbidden(reason="missing_permission:audit:read secret-internal-detail"), ToolError),
+        (RuntimeError("database exploded with secret-internal-detail"), RuntimeError),
+    ],
+)
+async def test_tool_failures_roll_back_and_never_leak_reasons(
+    raised: Exception, expected: type[Exception]
+) -> None:
+    mcp: FastMCP[Any] = FastMCP("unit")
+
+    @secured_tool(mcp, "whoami", description="unit")
+    async def whoami() -> str:
+        raise raised
+
+    session = _FakeSession()
+    token = request_ctx._session.set(session)  # type: ignore[arg-type]
+    try:
+        tool = (await mcp.local_provider.list_tools())[0]
+        with pytest.raises(expected) as info:
+            await tool.fn()
+    finally:
+        request_ctx._session.reset(token)
+    assert session.rolled_back == 1  # defense in depth: never commit a failed call
+    if expected is ToolError:
+        assert str(info.value).startswith("forbidden:")
+        assert "secret-internal-detail" not in str(info.value)

@@ -81,7 +81,9 @@ def start_contract_server(jwks: dict[str, Any], issuer: str) -> ContractServer:
         authorization_servers=[AnyHttpUrl(AS_URL)],
         base_url=base_url,
     )
-    mcp: FastMCP[Any] = FastMCP("contract", auth=auth, middleware=[recorder])
+    mcp: FastMCP[Any] = FastMCP(
+        "contract", auth=auth, middleware=[recorder], mask_error_details=True
+    )
 
     @mcp.custom_route("/test-jwks.json", methods=["GET"])
     async def jwks_route(_: Request) -> JSONResponse:
@@ -96,6 +98,10 @@ def start_contract_server(jwks: dict[str, Any], issuer: str) -> ContractServer:
     @mcp.tool(auth=require_scopes(LOCKED))
     async def secret() -> str:
         return "classified"
+
+    @mcp.tool
+    async def explode() -> str:
+        raise ValueError("internal detail that must stay hidden")
 
     @mcp.resource("hr://open")
     async def open_resource() -> str:

@@ -7,7 +7,7 @@ import logging
 import uuid
 from typing import Any
 
-from fastmcp.exceptions import AuthorizationError, PromptError, ResourceError, ToolError
+from fastmcp.exceptions import AuthorizationError
 from fastmcp.server.dependencies import get_access_token
 from fastmcp.server.middleware import Middleware, MiddlewareContext
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
@@ -57,41 +57,9 @@ class RequestContextMiddleware(Middleware):
                 ctx._principal.reset(principal_token)
 
 
-class DomainErrorMiddleware(Middleware):
-    """Translate domain errors into safe MCP errors.
-
-    Clients get a stable code, a safe message and a request id. Internal reasons
-    are logged only. Unexpected exceptions are masked by FastMCP
-    (mask_error_details=True).
-    """
-
-    @staticmethod
-    def _message(exc: DomainError) -> str:
-        principal = ctx._principal.get()
-        request_id = principal.request_id if principal else None
-        return f"{exc.code}: {exc.message} (request_id={request_id})"
-
-    @staticmethod
-    def _log(exc: DomainError) -> None:
-        logger.info("MCP request rejected", extra={"code": exc.code, "reason": exc.reason})
-
-    async def on_call_tool(self, context: MiddlewareContext[Any], call_next: Any) -> Any:
-        try:
-            return await call_next(context)
-        except DomainError as exc:
-            self._log(exc)
-            raise ToolError(self._message(exc)) from None
-
-    async def on_read_resource(self, context: MiddlewareContext[Any], call_next: Any) -> Any:
-        try:
-            return await call_next(context)
-        except DomainError as exc:
-            self._log(exc)
-            raise ResourceError(self._message(exc)) from None
-
-    async def on_get_prompt(self, context: MiddlewareContext[Any], call_next: Any) -> Any:
-        try:
-            return await call_next(context)
-        except DomainError as exc:
-            self._log(exc)
-            raise PromptError(self._message(exc)) from None
+def domain_error_message(exc: DomainError) -> str:
+    """Safe client message: stable code + safe text + request id. Never the reason."""
+    principal = ctx._principal.get()
+    request_id = principal.request_id if principal else None
+    logger.info("MCP request rejected", extra={"code": exc.code, "reason": exc.reason})
+    return f"{exc.code}: {exc.message} (request_id={request_id})"
