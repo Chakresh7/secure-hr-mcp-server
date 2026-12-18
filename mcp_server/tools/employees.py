@@ -8,7 +8,7 @@ from typing import Annotated, Any, Literal
 from fastmcp import FastMCP
 from pydantic import Field
 
-from domain.dto.views import EmployeeHRView, EmployeeSelfView, Page
+from domain.dto.views import EmployeeSelfView, EmployeeView, Page
 from domain.services.employee_service import EmployeeService
 from mcp_server.context import current_principal, current_session
 from mcp_server.policies.registry import secured_tool
@@ -39,10 +39,13 @@ def register(mcp: FastMCP[Any]) -> None:
     @secured_tool(
         mcp,
         "get_employee",
-        description="Return one employee record from your organization (HR/admin).",
+        description=(
+            "Return one employee record. Employees may only read their own record; "
+            "HR/admin may read any record in their organization."
+        ),
         idempotent=True,
     )
-    async def get_employee(employee_id: EmployeeId) -> EmployeeHRView:
+    async def get_employee(employee_id: EmployeeId) -> EmployeeView:
         return await _service.get(current_session(), current_principal(), employee_id)
 
     @secured_tool(
@@ -60,7 +63,7 @@ def register(mcp: FastMCP[Any]) -> None:
         department_id: DepartmentId | None = None,
         status: EmploymentStatusFilter | None = None,
         search: Annotated[str | None, Field(max_length=100)] = None,
-    ) -> Page[EmployeeHRView]:
+    ) -> Page[EmployeeView]:
         return await _service.list(
             current_session(),
             current_principal(),
@@ -88,7 +91,7 @@ def register(mcp: FastMCP[Any]) -> None:
         joining_date: date,
         manager_id: EmployeeId | None = None,
         employment_status: Literal["active", "probation"] = "probation",
-    ) -> EmployeeHRView:
+    ) -> EmployeeView:
         return await _service.create(
             current_session(),
             current_principal(),
@@ -116,7 +119,7 @@ def register(mcp: FastMCP[Any]) -> None:
         department_id: DepartmentId | None = None,
         designation: Designation | None = None,
         manager_id: EmployeeId | None = None,
-    ) -> EmployeeHRView:
+    ) -> EmployeeView:
         return await _service.update(
             current_session(),
             current_principal(),
@@ -142,6 +145,6 @@ def register(mcp: FastMCP[Any]) -> None:
     async def deactivate_employee(
         employee_id: EmployeeId,
         reason: Annotated[str, Field(min_length=3, max_length=500)],
-    ) -> EmployeeHRView:
+    ) -> EmployeeView:
         del reason  # recorded by the audit log (Phase 9); never stored on the record
         return await _service.deactivate(current_session(), current_principal(), employee_id)

@@ -13,7 +13,7 @@ from domain.dto.views import (
     AttendanceReport,
     AuditLogView,
     DepartmentView,
-    EmployeeHRView,
+    EmployeeView,
     LeaveRequestView,
     Page,
     UserAccessView,
@@ -173,7 +173,7 @@ def register(mcp: FastMCP[Any]) -> None:
     )
     async def get_department_employees(
         department_id: DepartmentId, limit: PageSize = 20, cursor: Cursor = None
-    ) -> Page[EmployeeHRView]:
+    ) -> Page[EmployeeView]:
         return await _departments.employees(
             current_session(), current_principal(), department_id, limit=limit, cursor=cursor
         )
