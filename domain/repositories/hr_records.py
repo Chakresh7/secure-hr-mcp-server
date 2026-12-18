@@ -18,6 +18,7 @@ from database.models import (
     LeaveRequest,
     LeaveStatus,
     LeaveType,
+    OrgPolicy,
 )
 from domain.policies.engine import Scope
 from domain.principal import Principal
@@ -205,7 +206,11 @@ async def decide_leave(
 
 
 async def departments_with_headcount(
-    session: AsyncSession, *, principal: Principal, scope: Scope
+    session: AsyncSession,
+    *,
+    principal: Principal,
+    scope: Scope,
+    department_id: uuid.UUID | None = None,
 ) -> list[AnyRow]:
     active = case((Employee.employment_status != "inactive", 1), else_=None)
     stmt = (
@@ -227,6 +232,36 @@ async def departments_with_headcount(
         .group_by(Department.id, Department.name, Department.description)
         .order_by(Department.name)
     )
+    if department_id is not None:
+        stmt = stmt.where(Department.id == department_id)
+    return list((await session.execute(stmt)).all())
+
+
+# --- policy documents ------------------------------------------------------------------------
+
+
+async def current_policy(
+    session: AsyncSession, *, principal: Principal, scope: Scope, kind: str, as_of: date
+) -> AnyRow | None:
+    stmt = (
+        apply_scope(
+            select(OrgPolicy.kind, OrgPolicy.version, OrgPolicy.effective_from, OrgPolicy.body_md),
+            OrgPolicy,
+            principal,
+            scope,
+        )
+        .where(OrgPolicy.kind == kind, OrgPolicy.effective_from <= as_of)
+        .order_by(OrgPolicy.effective_from.desc(), OrgPolicy.version.desc())
+        .limit(1)
+    )
+    return (await session.execute(stmt)).one_or_none()
+
+
+async def leave_types(session: AsyncSession) -> list[AnyRow]:
+    """Global reference data (not tenant-scoped)."""
+    stmt = select(
+        LeaveType.code, LeaveType.name, LeaveType.annual_quota_days, LeaveType.is_paid
+    ).order_by(LeaveType.id)
     return list((await session.execute(stmt)).all())
 
 

@@ -19,14 +19,18 @@ from domain.dto.views import (
     AttendanceReport,
     AttendanceView,
     AuditLogView,
+    DepartmentDetailView,
     DepartmentView,
     EmployeeView,
     LeaveRequestView,
+    LeaveTypeView,
     Page,
+    PolicyDocumentView,
 )
 from domain.errors import Conflict, InvalidArgument, NotFound
 from domain.pagination import decode_cursor, encode_cursor
 from domain.policies.engine import Action, Scope, TargetRef
+from domain.policies.permissions import Permission
 from domain.policies.registry import POLICY
 from domain.principal import Principal
 from domain.repositories import AnyRow
@@ -408,3 +412,75 @@ class AuditQueryService:
         ]
         next_cursor = encode_cursor([str(items[-1].id)]) if len(rows) > limit else None
         return Page[AuditLogView](items=items, next_cursor=next_cursor)
+
+
+# --- department detail and policy documents (Phase 8 resources) -------------------------------
+
+DEPARTMENT_EMPLOYEE_PREVIEW = 100
+
+
+class DepartmentDetailService:
+    async def get(
+        self, session: AsyncSession, principal: Principal, department_id: uuid.UUID
+    ) -> DepartmentDetailView:
+        target = TargetRef(kind="department", id=department_id)
+        grant = POLICY.authorize_action(principal, Action.READ_DEPARTMENT, target)
+        rows = await repo.departments_with_headcount(
+            session, principal=principal, scope=grant.scope, department_id=department_id
+        )
+        if not rows:
+            raise not_in_scope(principal, Action.READ_DEPARTMENT, target)
+        row = rows[0]
+        employees: list[EmployeeView] | None = None
+        truncated = False
+        # The roster is included only when the caller may list employees org-wide.
+        if principal.has(Permission.EMPLOYEE_READ_ALL):
+            page = await EmployeeService().list(
+                session, principal, limit=DEPARTMENT_EMPLOYEE_PREVIEW, department_id=department_id
+            )
+            employees, truncated = list(page.items), page.next_cursor is not None
+        return DepartmentDetailView(
+            id=row.id,
+            name=row.name,
+            description=row.description,
+            active_headcount=int(row.active_headcount),
+            employees=employees,
+            employees_truncated=truncated,
+        )
+
+
+class PolicyDocService:
+    async def current(
+        self, session: AsyncSession, principal: Principal, kind: str, *, today: date | None = None
+    ) -> PolicyDocumentView:
+        if kind not in ("leave", "attendance"):
+            raise InvalidArgument("Unknown policy.")
+        target = TargetRef(kind="org_policy")
+        grant = POLICY.authorize_action(principal, Action.READ_ORG_POLICY, target)
+        row = await repo.current_policy(
+            session,
+            principal=principal,
+            scope=grant.scope,
+            kind=kind,
+            as_of=today or datetime.now(UTC).date(),
+        )
+        if row is None:
+            raise NotFound(f"No {kind} policy has been published for your organization.")
+        leave_types = None
+        if kind == "leave":
+            leave_types = [
+                LeaveTypeView(
+                    code=t.code,
+                    name=t.name,
+                    annual_quota_days=t.annual_quota_days,
+                    is_paid=t.is_paid,
+                )
+                for t in await repo.leave_types(session)
+            ]
+        return PolicyDocumentView(
+            kind=row.kind,
+            version=row.version,
+            effective_from=row.effective_from,
+            body_md=row.body_md,
+            leave_types=leave_types,
+        )
