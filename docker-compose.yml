@@ -1,5 +1,14 @@
 name: secure-hr-mcp
 
+x-app-env: &app-env
+  ENVIRONMENT: ${ENVIRONMENT:-dev}
+  # Runtime role (least privilege, RLS-bound). Never the owner role.
+  DATABASE_URL: postgresql+asyncpg://hr_app:${HR_APP_PASSWORD:?set HR_APP_PASSWORD}@db:5432/${POSTGRES_DB:-hr}
+  MIGRATIONS_DATABASE_URL: postgresql+asyncpg://hr_owner:${HR_OWNER_PASSWORD:?set HR_OWNER_PASSWORD}@db:5432/${POSTGRES_DB:-hr}
+  # Public URLs as seen by clients (go into `iss` / `aud`).
+  OAUTH_ISSUER: ${OAUTH_ISSUER:-http://127.0.0.1:8000}
+  MCP_RESOURCE_URI: ${MCP_RESOURCE_URI:-http://127.0.0.1:8001/mcp}
+
 services:
   db:
     image: postgres:16-alpine
@@ -21,6 +30,73 @@ services:
       interval: 5s
       timeout: 3s
       retries: 20
+
+  # One-shot: schema migrations as the owner role.
+  migrate:
+    build:
+      context: .
+      target: base
+    command: ["alembic", "upgrade", "head"]
+    environment: *app-env
+    depends_on:
+      db:
+        condition: service_healthy
+    restart: "no"
+
+  # Opt-in demo data:  docker compose --profile demo run --rm seed
+  seed:
+    profiles: ["demo"]
+    build:
+      context: .
+      target: tools
+    command: ["python", "-m", "scripts.seed"]
+    environment:
+      <<: *app-env
+      SEED_DEMO_PASSWORD: ${SEED_DEMO_PASSWORD:?set SEED_DEMO_PASSWORD}
+    depends_on:
+      migrate:
+        condition: service_completed_successfully
+    restart: "no"
+
+  # Authorization server + admin API. The ONLY holder of the signing key.
+  api:
+    build:
+      context: .
+      target: base
+    command: ["uvicorn", "app.main:create_app", "--factory", "--host", "0.0.0.0", "--port", "8000"]
+    environment:
+      <<: *app-env
+      JWT_PRIVATE_KEY_FILE: /run/secrets/jwt_private.pem
+      OAUTH_REQUEST_KEY: ${OAUTH_REQUEST_KEY:-}
+    volumes:
+      - ./secrets/jwt_private.pem:/run/secrets/jwt_private.pem:ro
+    ports:
+      - "127.0.0.1:8000:8000"
+    depends_on:
+      migrate:
+        condition: service_completed_successfully
+    healthcheck:
+      test: ["CMD", "python", "-c", "import urllib.request,sys; sys.exit(urllib.request.urlopen('http://127.0.0.1:8000/readyz').status != 200)"]
+      interval: 5s
+      timeout: 3s
+      retries: 20
+
+  # MCP resource server. No signing key: only the INTERNAL JWKS URL (ADR-02).
+  mcp:
+    build:
+      context: .
+      target: base
+    command: ["python", "-m", "mcp_server"]
+    environment:
+      <<: *app-env
+      JWKS_URI: http://api:8000/.well-known/jwks.json
+      MCP_HOST: 0.0.0.0
+      MCP_PORT: "8001"
+    ports:
+      - "127.0.0.1:8001:8001"
+    depends_on:
+      api:
+        condition: service_healthy
 
 volumes:
   pgdata:

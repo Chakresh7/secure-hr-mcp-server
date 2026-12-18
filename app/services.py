@@ -2,10 +2,12 @@
 
 from __future__ import annotations
 
+import secrets
 from dataclasses import dataclass
 
 from sqlalchemy.ext.asyncio import AsyncEngine, AsyncSession, async_sessionmaker
 
+from app.auth.oauth import OAuthService, RequestSigner
 from app.auth.service import AuthService
 from core.config import Settings
 from core.passwords import PasswordHasherService
@@ -30,6 +32,7 @@ class AppServices:
     auth: AuthService
     users: UserService
     rbac: RbacService
+    oauth: OAuthService
 
     @classmethod
     def build(cls, settings: Settings, *, clock: Clock = utc_now) -> AppServices:
@@ -40,6 +43,12 @@ class AppServices:
         )
         hasher = PasswordHasherService.from_settings(settings)
         engine = create_runtime_engine(settings)
+        auth = AuthService(settings=settings, tokens=tokens, hasher=hasher, clock=clock)
+        request_key = (
+            settings.oauth_request_key.get_secret_value().encode()
+            if settings.oauth_request_key is not None
+            else secrets.token_bytes(32)  # dev/test only (Settings enforces this)
+        )
         return cls(
             settings=settings,
             engine=engine,
@@ -49,7 +58,10 @@ class AppServices:
             hasher=hasher,
             rate_limiter=InMemoryRateLimiter(),
             principals=PrincipalLoader(),
-            auth=AuthService(settings=settings, tokens=tokens, hasher=hasher, clock=clock),
+            auth=auth,
             users=UserService(hasher),
             rbac=RbacService(),
+            oauth=OAuthService(
+                settings=settings, auth=auth, signer=RequestSigner(request_key), clock=clock
+            ),
         )

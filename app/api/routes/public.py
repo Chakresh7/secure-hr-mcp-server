@@ -19,6 +19,11 @@ PUBLIC_PATHS = frozenset(
         "/.well-known/jwks.json",
         "/api/v1/auth/login",
         "/api/v1/auth/refresh",
+        # OAuth 2.1 authorization server (Phase 5): public by protocol design.
+        "/.well-known/oauth-authorization-server",
+        "/oauth/authorize",
+        "/oauth/token",
+        "/oauth/revoke",
     }
 )
 

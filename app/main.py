@@ -13,7 +13,7 @@ from fastapi.middleware.cors import CORSMiddleware
 
 from app.api.errors import install_exception_handlers
 from app.api.middleware import BaselineSecurityHeadersMiddleware, RequestIdMiddleware
-from app.api.routes import admin_rbac, admin_users, auth, public
+from app.api.routes import admin_rbac, admin_users, auth, oauth, public
 from app.services import AppServices
 from core.config import Settings, get_settings
 from core.security import Clock, utc_now
@@ -41,7 +41,7 @@ def create_app(settings: Settings | None = None, *, clock: Clock = utc_now) -> F
 
     app = FastAPI(
         title="Secure HR API",
-        version="0.4.0",
+        version="0.5.0",
         lifespan=lifespan,
         # Interactive docs only in dev: no schema disclosure elsewhere.
         openapi_url="/openapi.json" if settings.is_dev else None,
@@ -63,6 +63,7 @@ def create_app(settings: Settings | None = None, *, clock: Clock = utc_now) -> F
     app.add_middleware(RequestIdMiddleware)
 
     app.include_router(public.router)
+    app.include_router(oauth.router)
     app.include_router(auth.router, prefix=API_PREFIX)
     app.include_router(admin_users.router, prefix=API_PREFIX)
     app.include_router(admin_rbac.router, prefix=API_PREFIX)
