@@ -29,8 +29,10 @@ from domain.policies.registry import POLICY
 from domain.services.principal_loader import PrincipalLoader
 from mcp_server.auth.jwks import JwksCache, http_fetcher
 from mcp_server.auth.verifier import HrTokenVerifier
-from mcp_server.middleware.request_context import DomainErrorMiddleware, RequestContextMiddleware
-from mcp_server.tools import system
+from mcp_server.middleware.request_context import RequestContextMiddleware
+from mcp_server.middleware.tool_gate import ToolGateDecisionMiddleware
+from mcp_server.policies.registry import assert_policy_coverage
+from mcp_server.tools import employees, hr, system
 
 INSTRUCTIONS = (
     "Secure HR MCP server. Access control is enforced by the server for every call: "
@@ -72,6 +74,7 @@ def create_mcp_app(settings: Settings) -> Starlette:
     async def lifespan(_: FastMCP[Any]) -> AsyncIterator[None]:
         try:
             POLICY.assert_complete()
+            await assert_policy_coverage(mcp)
             async with session_factory() as session:
                 await verify_catalog(session)
             yield
@@ -82,12 +85,16 @@ def create_mcp_app(settings: Settings) -> Starlette:
         "secure-hr",
         instructions=INSTRUCTIONS,
         auth=auth,
-        middleware=[RequestContextMiddleware(session_factory), DomainErrorMiddleware()],
+        middleware=[
+            RequestContextMiddleware(session_factory),
+            ToolGateDecisionMiddleware(),
+        ],
         lifespan=lifespan,
         mask_error_details=True,
         strict_input_validation=True,
     )
-    system.register(mcp)
+    for module in (system, employees, hr):
+        module.register(mcp)
 
     @mcp.custom_route("/healthz", methods=["GET"])
     async def healthz(_: Request) -> JSONResponse:

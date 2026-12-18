@@ -9,6 +9,7 @@ from fastmcp import FastMCP
 from pydantic import BaseModel
 
 from mcp_server.context import current_principal
+from mcp_server.policies.registry import secured_tool
 
 
 class WhoAmI(BaseModel):
@@ -21,14 +22,15 @@ class WhoAmI(BaseModel):
 
 
 def register(mcp: FastMCP[Any]) -> None:
-    @mcp.tool(
-        name="whoami",
+    @secured_tool(
+        mcp,
+        "whoami",
         description=(
             "Return the authenticated caller's identity and EFFECTIVE permissions "
             "(database permissions limited to what this client was granted). Takes no "
             "arguments: identity always comes from the access token."
         ),
-        annotations={"readOnlyHint": True, "idempotentHint": True},
+        idempotent=True,
     )
     async def whoami() -> WhoAmI:
         principal = current_principal()
