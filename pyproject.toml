@@ -101,7 +101,7 @@ modules = ["app", "mcp_server"]
 [[tool.importlinter.contracts]]
 name = "R-02: transports never touch repositories or the database directly"
 type = "forbidden"
-source_modules = ["app.api.routes", "mcp_server.tools"]
+source_modules = ["app.api.routes", "mcp_server.tools", "mcp_server.resources", "mcp_server.prompts"]
 forbidden_modules = ["domain.repositories", "database"]
 # Only DIRECT imports are forbidden: going through domain services is the design.
 allow_indirect_imports = true

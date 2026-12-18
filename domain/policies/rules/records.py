@@ -61,6 +61,11 @@ def read_audit(principal: Principal, target: TargetRef | None) -> Grant:
     return _org_or_self(principal, P.AUDIT_READ)
 
 
+def read_org_policy(principal: Principal, target: TargetRef | None) -> Grant:
+    """Published policy documents are readable by every member of the organization."""
+    return Grant(Scope.ORG, "org_member")
+
+
 def read_own_account(principal: Principal, target: TargetRef | None) -> Grant:
     """Every authenticated principal may read its own account, nothing else."""
     return Grant(Scope.SELF, "own_account")

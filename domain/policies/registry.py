@@ -15,6 +15,7 @@ _RULES = {
     Action.SUBMIT_LEAVE: records.submit_leave,
     Action.DECIDE_LEAVE: records.decide_leave,
     Action.READ_DEPARTMENT: records.read_department,
+    Action.READ_ORG_POLICY: records.read_org_policy,
     Action.READ_AUDIT: records.read_audit,
     Action.READ_OWN_ACCOUNT: records.read_own_account,
     Action.MANAGE_USERS: records.manage_users,

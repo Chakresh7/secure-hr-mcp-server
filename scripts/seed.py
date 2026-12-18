@@ -42,6 +42,7 @@ from database.models import (
     LeaveStatus,
     LeaveType,
     Organization,
+    OrgPolicy,
     Role,
     User,
     UserRole,
@@ -376,6 +377,29 @@ class _OrgSeeder:
         return rows
 
 
+def policy_documents(spec: OrgSpec, org_id: uuid.UUID, as_of: date) -> list[dict[str, Any]]:
+    """Fictional, organization-specific policy documents (published version 1)."""
+    effective = date(as_of.year, 1, 1)
+    leave = f"""# {spec.name}: Leave Policy (v1)
+
+- Annual leave: 18 days per calendar year. Casual leave: 6 days. Sick leave: 10 days.
+- Unpaid leave is available on request and does not count against a quota.
+- Submit requests in advance; a single request may cover at most 30 days and may not
+  cross a calendar year.
+- Requests are approved or rejected by HR. Nobody can approve their own request.
+"""
+    attendance = f"""# {spec.name}: Attendance Policy (v1)
+
+- Core hours are 10:00-16:00 local time on working days.
+- Remote work is recorded as `remote`; partial days as `half_day`.
+- Attendance records can be viewed by the employee and by HR. They are read-only.
+"""
+    return [
+        {"org_id": org_id, "kind": kind, "version": 1, "effective_from": effective, "body_md": body}
+        for kind, body in (("leave", leave), ("attendance", attendance))
+    ]
+
+
 async def seed(
     conn: AsyncConnection,
     *,
@@ -430,6 +454,7 @@ async def seed(
         await _insert_batches(conn, Employee, data["employees"])
         await _insert_batches(conn, AttendanceRecord, data["attendance"])
         await _insert_batches(conn, LeaveRequest, data["leaves"])
+        await _insert_batches(conn, OrgPolicy, policy_documents(spec, seeder.org_id, as_of))
         report.orgs_created.append(spec.slug)
         for key, rows in data.items():
             report.counts[f"{spec.slug}.{key}"] = len(rows)

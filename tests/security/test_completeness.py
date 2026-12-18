@@ -16,11 +16,16 @@ from fastapi import FastAPI
 from fastapi.routing import APIRoute, iter_route_contexts
 
 from app.api.routes.public import PUBLIC_PATHS
-from mcp_server.policies.registry import TOOL_POLICIES
+from mcp_server.policies.registry import PROMPT_POLICIES, RESOURCE_POLICIES, TOOL_POLICIES
 from tests.security.access_matrix import (
     ADMIN_TOOLS,
     API_MATRIX,
     API_TARGETLESS,
+    PROMPT_DISCOVERY,
+    PROMPT_TESTS,
+    RESOURCE_DISCOVERY,
+    RESOURCE_MATRIX,
+    TARGETLESS_RESOURCES,
     TARGETLESS_TOOLS,
     TOOL_MATRIX,
 )
@@ -63,8 +68,28 @@ def test_every_authenticated_route_is_in_the_matrix(app: FastAPI) -> None:
     }
 
 
+def test_every_resource_and_prompt_is_in_the_matrix() -> None:
+    registered = set(RESOURCE_POLICIES)
+    covered = set(RESOURCE_MATRIX) | set(TARGETLESS_RESOURCES)
+    assert not set(RESOURCE_MATRIX) & set(TARGETLESS_RESOURCES)
+    assert registered == covered, {
+        "missing": sorted(registered - covered),
+        "stale": sorted(covered - registered),
+    }
+    assert registered == RESOURCE_DISCOVERY["admin"]
+    assert set(PROMPT_POLICIES) == set(PROMPT_TESTS) == PROMPT_DISCOVERY["admin"]
+
+
 @pytest.mark.parametrize(
-    "reference", sorted({*TARGETLESS_TOOLS.values(), *API_TARGETLESS.values()})
+    "reference",
+    sorted(
+        {
+            *TARGETLESS_TOOLS.values(),
+            *API_TARGETLESS.values(),
+            *TARGETLESS_RESOURCES.values(),
+            *PROMPT_TESTS.values(),
+        }
+    ),
 )
 def test_targetless_references_point_to_real_tests(reference: str) -> None:
     assert _reference_exists(reference), reference

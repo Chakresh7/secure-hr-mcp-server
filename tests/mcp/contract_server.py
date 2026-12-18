@@ -15,6 +15,7 @@ from typing import Any
 
 import uvicorn
 from fastmcp import FastMCP
+from fastmcp.exceptions import PromptError, ResourceError
 from fastmcp.server.auth import RemoteAuthProvider, require_scopes
 from fastmcp.server.auth.providers.jwt import JWTVerifier
 from fastmcp.server.dependencies import get_access_token
@@ -102,6 +103,18 @@ def start_contract_server(jwks: dict[str, Any], issuer: str) -> ContractServer:
     @mcp.tool
     async def explode() -> str:
         raise ValueError("internal detail that must stay hidden")
+
+    @mcp.resource("hr://explode/{mode}")
+    async def explode_resource(mode: str) -> str:
+        if mode == "coded":
+            raise ResourceError("not_found: coded message")
+        raise ValueError("internal resource detail")
+
+    @mcp.prompt
+    def explode_prompt(mode: str) -> str:
+        if mode == "coded":
+            raise PromptError("invalid_argument: coded message")
+        raise ValueError("internal prompt detail")
 
     @mcp.resource("hr://open")
     async def open_resource() -> str:

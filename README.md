@@ -2,7 +2,7 @@
 
 FastAPI (authorization server + admin API) and FastMCP (OAuth resource server) over PostgreSQL, with RBAC, record-level authorization and row-level security.
 
-> **Status: Phase 7 of 10 complete** (database; authentication; RBAC; OAuth 2.1 authorization server; MCP resource server; 18 HR tools; record-level authorization with forced PostgreSQL row-level security). The full README, with architecture diagrams, auth flows and role scenarios, is delivered in Phase 10. See [docs/implementation-plan/](docs/implementation-plan/README.md) for the plan and [docs/phase-reports/](docs/phase-reports/) for progress.
+> **Status: Phase 8 of 10 complete** (database; authentication; RBAC; OAuth 2.1 authorization server; MCP server with 18 tools, 5 resources and 3 prompts; record-level authorization with forced PostgreSQL row-level security). The full README, with architecture diagrams, auth flows and role scenarios, is delivered in Phase 10. See [docs/implementation-plan/](docs/implementation-plan/README.md) for the plan and [docs/phase-reports/](docs/phase-reports/) for progress.
 
 ## Quick start
 
@@ -74,6 +74,8 @@ MCP server (`:8001/mcp`, streamable HTTP): accepts only tokens with `aud` = `MCP
 | `list_departments` · `get_department_employees` · `get_audit_logs` | `department:read` · `+ employee:read_all` · `audit:read` |
 
 Self-service tools take no employee identifier: they always act on the caller.
+
+**Resources (Phase 8):** `hr://me/profile`, `hr://employees/{employee_id}`, `hr://departments/{department_id}` (roster only with `employee:read_all`), `hr://policies/leave` and `hr://policies/attendance` (your organization's published policy). **Prompts:** `employee_self_service`, `leave_policy_assistant(question)` (needs `leave:read`), `hr_assistant(task, details?)` (HR/admin). Prompts carry no authority: they start with a fixed preamble, and any human-written text is placed in escaped, delimited data blocks.
 
 **Record-level access (Phase 7).** Every lookup is scoped by the policy engine: `SELF` (your own records) or `ORG` (your organization, with an org-wide permission). An out-of-scope record is reported as `not_found`, exactly like a missing one. Write rules also forbid editing or deactivating your own record and approving your own leave. PostgreSQL row-level security is enabled and **forced** on all tenant tables as an independent backstop: with no tenant context, even the schema owner sees no rows.
 

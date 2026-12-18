@@ -7,6 +7,7 @@ audit rows).
 
 from __future__ import annotations
 
+import json
 import uuid
 from collections.abc import AsyncIterator
 from dataclasses import dataclass
@@ -23,7 +24,15 @@ from domain.policies.engine import Decision
 from domain.policies.permissions import ROLE_MATRIX, RoleName
 from domain.policies.registry import POLICY
 from mcp_client.rpc import RawMcp, RpcResult
-from tests.security.access_matrix import API_MATRIX, ROLES, TOOL_MATRIX, Actor, Outcome, Target
+from tests.security.access_matrix import (
+    API_MATRIX,
+    RESOURCE_MATRIX,
+    ROLES,
+    TOOL_MATRIX,
+    Actor,
+    Outcome,
+    Target,
+)
 from tests.support.accounts import Account, Org, create_account
 from tests.support.live_stack import Stack
 
@@ -243,3 +252,53 @@ async def test_api_record_access(
     if expected == "not_found":
         _assert_denial_published(decisions, world.actor)
         assert str(world.foreign.user_id) not in response.text
+
+
+# --- MCP resource templates (Phase 8) -------------------------------------------------------------
+
+RESOURCE_CASES = [
+    (uri, actor, target, outcome)
+    for uri, by_actor in RESOURCE_MATRIX.items()
+    for actor, by_target in by_actor.items()
+    for target, outcome in by_target.items()
+]
+
+
+def _resource_uri(template: str, world: World, target: Target) -> str:
+    return template.format(
+        employee_id=world.target(target).employee_id, department_id=world.department(target)
+    )
+
+
+@pytest.mark.parametrize(("template", "actor", "target", "expected"), RESOURCE_CASES)
+async def test_mcp_resource_access(
+    stack: Stack,
+    http: httpx.AsyncClient,
+    build_world: Any,
+    decisions: list[Decision],
+    template: str,
+    actor: Actor,
+    target: Target,
+    expected: Outcome,
+) -> None:
+    world: World = await build_world(actor)
+    token = stack.mint(world.actor, scopes=_scopes(actor))
+    rpc = RawMcp(http, stack.mcp_url)
+    assert (await rpc.initialize(token)).status == 200
+    result = await rpc.request(
+        "resources/read", {"uri": _resource_uri(template, world, target)}, token=token
+    )
+    if expected == "ok":
+        assert result.error is None, (template, actor, target, result.body)
+        _scan(json.loads(result.result["contents"][0]["text"]))
+        return
+    assert result.error is not None
+    message = str(result.error.get("message", ""))
+    assert str(world.foreign.employee_id) not in message.replace(
+        _resource_uri(template, world, target), ""
+    )
+    if expected == "not_found":
+        assert message.startswith("not_found:"), message
+        _assert_denial_published(decisions, world.actor)
+    else:  # hidden: the component gate denied; indistinguishable from a missing resource
+        assert "not found" in message.lower() and "request_id" not in message, message

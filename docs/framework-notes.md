@@ -89,3 +89,11 @@ Full evidence is in [security/g5-verification.md](security/g5-verification.md). 
 - **RLS policy subqueries are themselves subject to RLS:** `user_roles` uses `USING (EXISTS (SELECT 1 FROM users u WHERE u.id = user_roles.user_id))`, which inherits the `users` tenant policy, so role assignments in other tenants are invisible without an `org_id` column.
 - **Recursive CTEs** (manager-cycle check) cannot be composed with `apply_scope`. The org filter is bound explicitly, the operation requires ORG scope, and RLS backs it up.
 - **A custom GUC reads `''` after a transaction-local `set_config` ends.** Policies use `NULLIF(...)` (Phase 2); the migration helper resets to `''` explicitly.
+
+## Phase 8 findings (FastMCP 4.2.10)
+- **Resources and prompts mask exceptions like tools:** `ResourceError`/`PromptError` messages reach the client; any other exception becomes "Error reading resource …" / "Error rendering prompt …". `secured_resource()`/`secured_prompt()` translate domain errors at the boundary. Pinned by `test_resource_and_prompt_errors_mask_all_but_coded_errors`.
+- **Unfiltered listing for the startup check:** `local_provider.list_resources()` (keyed by `str(r.uri)`), `.list_resource_templates()` (`.uri_template`), `.list_prompts()` (`.name`); each component exposes `.auth`.
+- **Built-in `resource_security`** rejects encoded traversal (`..%2F`), multi-segment parameters and empty parameters as "Resource not found: '<uri>'" before the handler runs. Template parameters arrive as `str`, so the handler validates UUIDs itself (→ `invalid_argument`).
+- **A component-gate denial on a resource** looks like a missing resource (`Resource not found: '<uri>'`, no request id). A domain `not_found` carries `not_found: … (request_id=…)`. Both are non-disclosing; tests distinguish them only to prove which layer decided.
+- **Logging:** FastMCP logs a `ResourceError` raised for an EXPECTED denial at ERROR level *with a rich traceback* (`server.read_resource`); tools log one line without a traceback. The client response is correct and the log contains no secrets, but this is noise. **Phase 9 item:** tune FastMCP logging so expected denials are not logged as errors.
+- **Prompt arguments** accept `Literal[...]` and pydantic `Field` bounds; invalid values are rejected before the prompt function runs.

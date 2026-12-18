@@ -134,3 +134,13 @@ async def test_seed_is_idempotent(seeded) -> None:  # type: ignore[no-untyped-de
     assert second.orgs_created == []
     assert second.orgs_skipped == ["acme", "globex"]
     assert await _scalar(engine, "SELECT count(*) FROM users") == 383
+
+
+async def test_policy_documents_published_per_org(seeded) -> None:  # type: ignore[no-untyped-def]
+    engine, _, _ = seeded
+    count = await _scalar(
+        engine,
+        "SELECT count(DISTINCT (org_id, kind)) FROM org_policies "
+        "WHERE body_md LIKE '%' || (SELECT name FROM organizations o WHERE o.id = org_id) || '%'",
+    )
+    assert count == 4  # leave + attendance for each of the two organizations

@@ -50,6 +50,7 @@ class Action(StrEnum):
     DECIDE_LEAVE = "leave.decide"
     # departments / audit
     READ_DEPARTMENT = "department.read"
+    READ_ORG_POLICY = "org_policy.read"
     READ_AUDIT = "audit.read"
     # user accounts and access
     READ_OWN_ACCOUNT = "user.read_own"

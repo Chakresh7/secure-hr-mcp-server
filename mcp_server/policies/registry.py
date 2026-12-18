@@ -17,7 +17,7 @@ from types import MappingProxyType
 from typing import Any
 
 from fastmcp import FastMCP
-from fastmcp.exceptions import ToolError
+from fastmcp.exceptions import PromptError, ResourceError, ToolError
 from fastmcp.server.auth import AuthContext, require_scopes
 
 from domain.errors import DomainError
@@ -71,6 +71,28 @@ TOOL_POLICIES: Mapping[str, ToolPolicy] = MappingProxyType(
 )
 
 
+#: Resources and resource templates (key: URI or URI template). Phase 8.
+RESOURCE_POLICIES: Mapping[str, ToolPolicy] = MappingProxyType(
+    {
+        "hr://me/profile": _p(P.EMPLOYEE_READ),
+        # Same record rule as get_employee: SELF with employee:read, ORG with read_all.
+        "hr://employees/{employee_id}": _p(P.EMPLOYEE_READ),
+        "hr://departments/{department_id}": _p(P.DEPARTMENT_READ),
+        "hr://policies/leave": _p(note="authenticated: organization policy, no personal data"),
+        "hr://policies/attendance": _p(note="authenticated: organization policy, no personal data"),
+    }
+)
+
+#: Prompts (key: prompt name). Phase 8.
+PROMPT_POLICIES: Mapping[str, ToolPolicy] = MappingProxyType(
+    {
+        "employee_self_service": _p(note="authenticated: steers to self-service tools only"),
+        "leave_policy_assistant": _p(P.LEAVE_READ),
+        "hr_assistant": _p(P.EMPLOYEE_READ_ALL),
+    }
+)
+
+
 async def _rollback() -> None:
     session = request_ctx._session.get()
     if session is not None:
@@ -81,13 +103,39 @@ def require_authenticated(ctx: AuthContext) -> bool:
     return ctx.token is not None
 
 
-def tool_auth(name: str) -> Callable[[AuthContext], Any]:
-    policy = TOOL_POLICIES.get(name)
+def _gate(table: Mapping[str, ToolPolicy], kind: str, key: str) -> Callable[[AuthContext], Any]:
+    policy = table.get(key)
     if policy is None:
-        raise RuntimeError(f"tool '{name}' has no entry in TOOL_POLICIES (deny by default)")
+        raise RuntimeError(f"{kind} '{key}' has no policy entry (deny by default)")
     if policy.scopes:
         return require_scopes(*sorted(p.value for p in policy.scopes))
     return require_authenticated
+
+
+def tool_auth(name: str) -> Callable[[AuthContext], Any]:
+    return _gate(TOOL_POLICIES, "tool", name)
+
+
+def _guarded(
+    fn: Callable[..., Awaitable[Any]], error: type[ToolError | ResourceError | PromptError]
+) -> Callable[..., Awaitable[Any]]:
+    """Translate domain errors at the component boundary (FastMCP 4.2.10 masks every
+    other exception before middleware sees it; pinned by the G5 contract tests) and
+    roll back on any failure (defense in depth). functools.wraps keeps the signature
+    for schema generation."""
+
+    @functools.wraps(fn)
+    async def wrapper(*args: Any, **kwargs: Any) -> Any:
+        try:
+            return await fn(*args, **kwargs)
+        except DomainError as exc:
+            await _rollback()
+            raise error(domain_error_message(exc)) from None
+        except BaseException:
+            await _rollback()
+            raise
+
+    return wrapper
 
 
 def secured_tool(
@@ -108,45 +156,75 @@ def secured_tool(
     )
 
     def decorator(fn: Callable[..., Awaitable[Any]]) -> Any:
-        # FastMCP 4.2.10 wraps any exception raised in a tool into a MASKED ToolError
-        # before middleware sees it (pinned by the G5 contract tests), so domain
-        # errors are translated here, at the tool boundary, into safe messages.
-        # functools.wraps keeps the signature for schema generation. The rollback is
-        # defense in depth: RequestContextMiddleware also rolls back on the ToolError.
-        @functools.wraps(fn)
-        async def wrapper(*args: Any, **kwargs: Any) -> Any:
-            try:
-                return await fn(*args, **kwargs)
-            except DomainError as exc:
-                await _rollback()
-                raise ToolError(domain_error_message(exc)) from None
-            except BaseException:
-                await _rollback()
-                raise
-
-        return register(wrapper)
+        return register(_guarded(fn, ToolError))
 
     return decorator
 
 
-async def assert_policy_coverage(mcp: FastMCP[Any]) -> None:
-    """Startup check: registered tools and TOOL_POLICIES must match exactly."""
-    tools = {tool.name: tool for tool in await mcp.local_provider.list_tools()}
+def secured_resource(
+    mcp: FastMCP[Any], uri: str, *, name: str, description: str, mime_type: str
+) -> Callable[[Callable[..., Any]], Any]:
+    """The only way resources/templates are registered: gate from RESOURCE_POLICIES."""
+    register = mcp.resource(
+        uri,
+        name=name,
+        description=description,
+        mime_type=mime_type,
+        auth=_gate(RESOURCE_POLICIES, "resource", uri),
+    )
+
+    def decorator(fn: Callable[..., Awaitable[Any]]) -> Any:
+        return register(_guarded(fn, ResourceError))
+
+    return decorator
+
+
+def secured_prompt(
+    mcp: FastMCP[Any], name: str, *, description: str
+) -> Callable[[Callable[..., Any]], Any]:
+    """The only way prompts are registered: gate from PROMPT_POLICIES."""
+    register = mcp.prompt(
+        name=name, description=description, auth=_gate(PROMPT_POLICIES, "prompt", name)
+    )
+
+    def decorator(fn: Callable[..., Awaitable[Any]]) -> Any:
+        return register(_guarded(fn, PromptError))
+
+    return decorator
+
+
+def _check(kind: str, components: Mapping[str, Any], table: Mapping[str, ToolPolicy]) -> list[str]:
     problems: list[str] = []
-    if missing := sorted(set(tools) - set(TOOL_POLICIES)):
-        problems.append(f"tools without a policy: {missing}")
-    if orphans := sorted(set(TOOL_POLICIES) - set(tools)):
-        problems.append(f"policies without a tool: {orphans}")
-    for name in sorted(set(tools) & set(TOOL_POLICIES)):
-        expected = {p.value for p in TOOL_POLICIES[name].scopes}
-        check = tools[name].auth
+    if missing := sorted(set(components) - set(table)):
+        problems.append(f"{kind}s without a policy: {missing}")
+    if orphans := sorted(set(table) - set(components)):
+        problems.append(f"policies without a {kind}: {orphans}")
+    for key in sorted(set(components) & set(table)):
+        expected = {p.value for p in table[key].scopes}
+        check = components[key].auth
         if check is None:
-            problems.append(f"tool '{name}' has no auth check")
+            problems.append(f"{kind} '{key}' has no auth check")
         elif expected and set(getattr(check, "required_scopes", ())) != expected:
-            problems.append(f"tool '{name}' gate differs from its policy")
+            problems.append(f"{kind} '{key}' gate differs from its policy")
         elif not expected and check is not require_authenticated:
-            problems.append(f"tool '{name}' should require authentication only")
-    if lower := [n for n in tools if n != n.lower()]:
-        problems.append(f"tool names must be lowercase: {lower}")
+            problems.append(f"{kind} '{key}' should require authentication only")
+    return problems
+
+
+async def assert_policy_coverage(mcp: FastMCP[Any]) -> None:
+    """Startup check: every registered tool, resource, resource template and prompt
+    matches its policy table exactly (deny by default, made mechanical)."""
+    provider = mcp.local_provider
+    tools = {tool.name: tool for tool in await provider.list_tools()}
+    resources = {str(r.uri): r for r in await provider.list_resources()}
+    templates = {t.uri_template: t for t in await provider.list_resource_templates()}
+    prompts = {p.name: p for p in await provider.list_prompts()}
+    problems = [
+        *_check("tool", tools, TOOL_POLICIES),
+        *_check("resource", {**resources, **templates}, RESOURCE_POLICIES),
+        *_check("prompt", prompts, PROMPT_POLICIES),
+    ]
+    if lower := [n for n in [*tools, *prompts] if n != n.lower()]:
+        problems.append(f"tool and prompt names must be lowercase: {lower}")
     if problems:
-        raise RuntimeError("MCP tool policy coverage failed: " + "; ".join(problems))
+        raise RuntimeError("MCP policy coverage failed: " + "; ".join(problems))

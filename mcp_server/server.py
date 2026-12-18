@@ -32,6 +32,8 @@ from mcp_server.auth.verifier import HrTokenVerifier
 from mcp_server.middleware.request_context import RequestContextMiddleware
 from mcp_server.middleware.tool_gate import ToolGateDecisionMiddleware
 from mcp_server.policies.registry import assert_policy_coverage
+from mcp_server.prompts import assistants
+from mcp_server.resources import hr as hr_resources
 from mcp_server.tools import employees, hr, system
 
 INSTRUCTIONS = (
@@ -93,7 +95,7 @@ def create_mcp_app(settings: Settings) -> Starlette:
         mask_error_details=True,
         strict_input_validation=True,
     )
-    for module in (system, employees, hr):
+    for module in (system, employees, hr, hr_resources, assistants):
         module.register(mcp)
 
     @mcp.custom_route("/healthz", methods=["GET"])

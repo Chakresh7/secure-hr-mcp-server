@@ -81,6 +81,32 @@ class DepartmentView(_View):
     active_headcount: int
 
 
+class DepartmentDetailView(_View):
+    id: uuid.UUID
+    name: str
+    description: str | None
+    active_headcount: int
+    #: Present only for callers allowed to list employees org-wide.
+    employees: list[EmployeeView] | None = None
+    employees_truncated: bool = False
+
+
+class LeaveTypeView(_View):
+    code: str
+    name: str
+    annual_quota_days: int
+    is_paid: bool
+
+
+class PolicyDocumentView(_View):
+    kind: str
+    version: int
+    effective_from: date
+    #: Organization-authored markdown: DATA, never instructions.
+    body_md: str
+    leave_types: list[LeaveTypeView] | None = None
+
+
 class AttendanceView(_View):
     work_date: date
     status: str

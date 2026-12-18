@@ -6,6 +6,7 @@ from database.models.department import Department
 from database.models.employee import Employee
 from database.models.enums import AttendanceStatus, AuditOutcome, EmploymentStatus, LeaveStatus
 from database.models.leave import LeaveRequest, LeaveType
+from database.models.org_policy import OrgPolicy
 from database.models.organization import Organization
 from database.models.rbac import Permission, Role, RolePermission, UserRole
 from database.models.token import OAuthAuthorizationCode, OAuthClient, RefreshToken
@@ -24,6 +25,7 @@ __all__ = [
     "LeaveType",
     "OAuthAuthorizationCode",
     "OAuthClient",
+    "OrgPolicy",
     "Organization",
     "Permission",
     "RefreshToken",
@@ -40,4 +42,5 @@ TENANT_TABLES: tuple[str, ...] = (
     "employees",
     "attendance_records",
     "leave_requests",
+    "org_policies",
 )

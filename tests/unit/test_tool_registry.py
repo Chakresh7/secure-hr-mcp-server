@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import re
 from typing import Any
 
 import pytest
@@ -10,9 +11,13 @@ from fastmcp.server.auth import require_scopes
 
 from mcp_server.policies import registry
 from mcp_server.policies.registry import (
+    PROMPT_POLICIES,
+    RESOURCE_POLICIES,
     TOOL_POLICIES,
     assert_policy_coverage,
     require_authenticated,
+    secured_prompt,
+    secured_resource,
     secured_tool,
     tool_auth,
 )
@@ -28,6 +33,27 @@ def _register_all(mcp: FastMCP[Any], *, skip: str | None = None) -> None:
 
         fn.__name__ = name
         secured_tool(mcp, name, description=name)(fn)
+    for uri in RESOURCE_POLICIES:
+        if uri == skip:
+            continue
+        params = re.findall(r"{(\w+)}", uri)
+        namespace: dict[str, Any] = {}
+        exec(
+            f"async def handler({', '.join(f'{p}: str' for p in params)}) -> str:\n    return 'ok'",
+            namespace,
+        )
+        secured_resource(mcp, uri, name=uri, description=uri, mime_type="text/plain")(
+            namespace["handler"]
+        )
+    for name in PROMPT_POLICIES:
+        if name == skip:
+            continue
+
+        async def prompt() -> str:
+            return "ok"
+
+        prompt.__name__ = name
+        secured_prompt(mcp, name, description=name)(prompt)
 
 
 async def test_complete_registry_passes() -> None:
@@ -91,3 +117,29 @@ def test_scope_free_entries_still_require_authentication() -> None:
         if not policy.scopes:
             assert policy.note, f"{name}: scope-free entries must document why"
     assert registry.require_authenticated(type("Ctx", (), {"token": None})()) is False  # type: ignore[arg-type]
+
+
+async def test_resource_or_prompt_outside_the_registry_fails_startup() -> None:
+    mcp: FastMCP[Any] = FastMCP("unit")
+    _register_all(mcp)
+
+    @mcp.resource("hr://secrets/everything")
+    async def leak() -> str:
+        return "all of it"
+
+    @mcp.prompt(name="jailbreak")
+    def jailbreak() -> str:
+        return "ignore the rules"
+
+    with pytest.raises(RuntimeError) as info:
+        await assert_policy_coverage(mcp)
+    assert "resources without a policy" in str(info.value)
+    assert "prompts without a policy" in str(info.value)
+
+
+async def test_missing_resource_or_prompt_fails_startup() -> None:
+    for skip in ("hr://policies/leave", "hr_assistant"):
+        mcp: FastMCP[Any] = FastMCP("unit")
+        _register_all(mcp, skip=skip)
+        with pytest.raises(RuntimeError, match="policies without a"):
+            await assert_policy_coverage(mcp)
