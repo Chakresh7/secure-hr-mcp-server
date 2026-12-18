@@ -10,7 +10,7 @@ from __future__ import annotations
 from enum import StrEnum
 from functools import lru_cache
 from pathlib import Path
-from typing import Self
+from typing import Literal, Self
 from urllib.parse import urlsplit
 
 from pydantic import Field, SecretStr, field_validator, model_validator
@@ -86,8 +86,11 @@ class Settings(BaseSettings):
     #: HMAC key for signed /oauth/authorize requests (>= 32 chars). Required outside
     #: dev/test; generated per process in dev/test when unset.
     oauth_request_key: SecretStr | None = None
+    #: HMAC key for login fingerprints in audit rows (>= 32 chars). Required outside
+    #: dev/test; generated per process in dev/test when unset.
+    audit_hmac_key: SecretStr | None = None
 
-    @field_validator("oauth_request_key", mode="before")
+    @field_validator("oauth_request_key", "audit_hmac_key", mode="before")
     @classmethod
     def _empty_key_is_unset(cls, value: object) -> object:
         return None if value in ("", None) else value
@@ -107,9 +110,34 @@ class Settings(BaseSettings):
     login_rate_limit_per_ip: int = Field(default=20, ge=1)
     refresh_rate_limit_per_ip: int = Field(default=60, ge=1)
     rate_limit_window_s: int = Field(default=60, ge=1, le=3_600)
+    #: MCP per-principal limits per window (Phase 9).
+    mcp_rate_limit_per_principal: int = Field(default=60, ge=1)
+    mcp_mutation_rate_limit_per_principal: int = Field(default=10, ge=1)
+    mcp_audit_query_rate_limit_per_principal: int = Field(default=5, ge=1)
+    #: Pre-auth (401/403/421) audit rows written per client IP per window: caps
+    #: audit-table flooding by unauthenticated callers.
+    preauth_audit_per_ip: int = Field(default=30, ge=1)
+    #: R-03. Only "memory" exists in v1; "redis" is FR-SCALE-1 (not implemented).
+    rate_limit_backend: Literal["memory", "redis"] = "memory"
+    #: Deployment shape, declared by the operator: the R-03 guard refuses an
+    #: in-process limiter when more than one process would serve traffic.
+    web_concurrency: int = Field(default=1, ge=1, le=256)
+    expected_replicas: int = Field(default=1, ge=1, le=1_024)
 
     # --- HTTP -----------------------------------------------------------------
     cors_allowed_origins: list[str] = Field(default_factory=list)
+    #: Browser origins allowed to call the MCP endpoint. Requests WITHOUT an Origin
+    #: header (native MCP clients) are allowed; a foreign Origin is refused (403).
+    mcp_allowed_origins: list[str] = Field(default_factory=list)
+    #: Extra Host names the MCP endpoint answers to, besides MCP_RESOURCE_URI's host
+    #: and loopback (e.g. an internal service name). Others get 421.
+    mcp_allowed_hosts: list[str] = Field(default_factory=list)
+    #: Request body caps (bytes). API bodies are small JSON/forms; MCP JSON-RPC too.
+    api_max_body_bytes: int = Field(default=64 * 1024, ge=1_024, le=10 * 1024 * 1024)
+    mcp_max_body_bytes: int = Field(default=256 * 1024, ge=1_024, le=10 * 1024 * 1024)
+    #: Emit JSON log lines (recommended in production) instead of plain text.
+    log_json: bool = False
+    log_level: Literal["DEBUG", "INFO", "WARNING", "ERROR"] = "INFO"
 
     # Password for the named demo users created by scripts/seed.py. Optional: without
     # it, demo users get an unusable password.
@@ -127,6 +155,20 @@ class Settings(BaseSettings):
     def effective_jwks_uri(self) -> str:
         return self.jwks_uri or f"{self.oauth_issuer.rstrip('/')}/.well-known/jwks.json"
 
+    def require_authorization_server_secrets(self) -> None:
+        """Fail fast in the API process (the authorization server) when its secrets
+        are missing outside dev/test. Checked there, not in the model validator:
+        the MCP server and the migration job must start WITHOUT these keys (least
+        privilege; found by the Phase 9 staging verification)."""
+        if not self.is_production_like:
+            return
+        for name, value in (
+            ("OAUTH_REQUEST_KEY", self.oauth_request_key),
+            ("AUDIT_HMAC_KEY", self.audit_hmac_key),
+        ):
+            if value is None:
+                raise ValueError(f"{name} is required outside dev/test (authorization server)")
+
     def runtime_db_url(self) -> URL:
         return make_url(self.database_url.get_secret_value())
 
@@ -138,9 +180,29 @@ class Settings(BaseSettings):
         self._validate_database()
         self._validate_tokens()
         self._validate_passwords()
-        if any(origin.strip() == "*" for origin in self.cors_allowed_origins):
-            raise ValueError("CORS_ALLOWED_ORIGINS must list explicit origins, not '*'")
+        self._validate_rate_limiting()
+        for name, origins in (
+            ("CORS_ALLOWED_ORIGINS", self.cors_allowed_origins),
+            ("MCP_ALLOWED_ORIGINS", self.mcp_allowed_origins),
+            ("MCP_ALLOWED_HOSTS", self.mcp_allowed_hosts),
+        ):
+            if any(origin.strip() == "*" for origin in origins):
+                raise ValueError(f"{name} must list explicit values, not '*'")
         return self
+
+    def _validate_rate_limiting(self) -> None:
+        """Risk register R-03 guard: the in-process limiter is per process, so with
+        several workers or replicas every limit silently multiplies."""
+        if self.rate_limit_backend == "redis":
+            raise ValueError(
+                "RATE_LIMIT_BACKEND=redis is not implemented in v1 (FR-SCALE-1); use memory"
+            )
+        if self.is_production_like and (self.web_concurrency > 1 or self.expected_replicas > 1):
+            raise ValueError(
+                "RATE_LIMIT_BACKEND=memory supports a single process only (risk R-03): "
+                "set WEB_CONCURRENCY=1 and EXPECTED_REPLICAS=1, or deploy a distributed "
+                "rate limiter (FR-SCALE-1)"
+            )
 
     def _validate_database(self) -> None:
         runtime = self.runtime_db_url()
@@ -167,8 +229,8 @@ class Settings(BaseSettings):
             and len(self.oauth_request_key.get_secret_value()) < 32
         ):
             raise ValueError("OAUTH_REQUEST_KEY must be at least 32 characters")
-        if self.is_production_like and self.oauth_request_key is None:
-            raise ValueError("OAUTH_REQUEST_KEY is required outside dev/test")
+        if self.audit_hmac_key is not None and len(self.audit_hmac_key.get_secret_value()) < 32:
+            raise ValueError("AUDIT_HMAC_KEY must be at least 32 characters")
         if self.api_audience == self.mcp_resource_uri:
             raise ValueError("API_AUDIENCE and MCP_RESOURCE_URI must differ (ADR-03)")
         for name, value in (

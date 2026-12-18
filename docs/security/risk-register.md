@@ -6,7 +6,7 @@ Maintained for the life of the project. Every change to a risk's status, conditi
 |----|------|------|--------|----------------|----------|
 | R-01 | Access tokens stay valid until expiry after a single-session logout | Accepted (conditional) | Accepted | 3, 4, 5 | 2026-12-17 |
 | R-02 | RLS enforces tenant isolation only. Self-record ownership is enforced in the application (L3/L4) | Accepted (conditional) | Accepted | 7 | 2026-12-17 |
-| R-03 | Rate limiting is in-process and single-instance | Accepted (conditional) | Accepted for v1 only | 9 | 2026-12-17 |
+| R-03 | Rate limiting is in-process and single-instance | Accepted (conditional) | Accepted for v1 only. **Conditions 1, 2, 4 met in Phase 9; condition 3 (README) met** | 9 | 2026-12-17 |
 | R-04 | FastMCP behaviour not yet verified against the installed version | **Mandatory gate (G5). Not an accepted risk** | **PASSED 2026-12-18** (G5.1–G5.4 match; G5.5 closed by approved revision R5-1) Blocks Phase 5 → 6 | 5 | 2026-12-17 |
 
 ---
@@ -37,6 +37,8 @@ Maintained for the life of the project. Every change to a risk's status, conditi
 
 **Test status (2026-12-18, Phase 3):** API-side tests implemented and passing: logout semantics, logout-all, password change, disable (user and admin-initiated), TTL validator. **Phase 4 (2026-12-18):** role assignment and revocation (old token → 401, refresh carries new permissions) and `role_permissions` mapping changes through `database/migration_helpers.py` (holders → 401, non-holders unaffected; works under forced RLS) are implemented and passing. MCP-side tests are due in Phase 5, deactivation in Phase 7. **Phase 7:** `deactivate_employee` → the target's API access token, refresh token and MCP token are all rejected (`tests/security/test_isolation.py::test_deactivation_cascades_to_api_and_mcp_sessions`).
 
+**Phase 9 (2026-12-18):** logout, logout-all, refresh, refresh-reuse detection, role changes and disable are now audit events (API audit middleware; reuse is recorded as `denied`/`reuse_detected` against the account), so the R-01 window is observable after the fact (`tests/security/test_audit.py::test_successful_login_and_refresh_reuse_are_audited`, `::test_role_change_is_audited_with_its_target`).
+
 **Revisit trigger.** A requirement for instant single-session revocation. Then add a `jti` denylist or per-session version.
 
 ---
@@ -61,6 +63,8 @@ Maintained for the life of the project. Every change to a risk's status, conditi
 3. No bypass: `tests/security/test_completeness.py` fails the build if any registered tool or authenticated route lacks an access-matrix row (18 tools, 14 routes covered).
 4. Integration-tested: the 135-case access matrix runs over real MCP and API HTTP against real PostgreSQL with FORCE RLS. Exhaustive property checks cover 144 actor × target × permission combinations. The mock guard (`tests/support/guards.py`) fails any `security` test that patches the engine or a repository.
 
+**Phase 9 (2026-12-18):** every ownership or scope refusal is now evidence in the audit trail. A request refused by the policy engine, the scoped repositories (`not_in_scope`) or a component gate is recorded as `denied` with the decision reason, even when the client sees `not_found` (`tests/security/test_audit.py::test_cross_tenant_read_is_not_found_to_client_but_denied_in_audit`). Conditions remain met: the mutating-tool flag is now also checked at registration.
+
 **Revisit trigger.** Any finding where an ownership check was missed. Then evaluate self-scope RLS policies (`app.user_id` GUC is already set for this purpose).
 
 ---
@@ -76,6 +80,14 @@ Maintained for the life of the project. Every change to a risk's status, conditi
 4. **Future requirement FR-SCALE-1** (backlog): distributed rate limiting (Redis or equivalent) behind the same interface, required before any multi-replica deployment (this is the ADR-08 trigger).
 
 **Required tests (Phase 9):** limits enforced per principal/IP. Startup guard refuses `memory` + replicas>1 in production. Limiter interface is backend-agnostic (contract test runnable against a future Redis backend).
+
+**Status (2026-12-18, Phase 9): all conditions met.**
+1. One process each: `docker-compose.yml` runs one API and one MCP process and declares `WEB_CONCURRENCY=1`, `EXPECTED_REPLICAS=1`.
+2. `RATE_LIMIT_BACKEND=memory|redis`. `redis` is rejected (not implemented, FR-SCALE-1), never silently ignored. The guard applies to `staging` and `production` (stricter than the plan's "production"): `tests/unit/test_hardening.py::test_r03_production_refuses_in_memory_limiter_with_several_processes`, `::test_r03_single_process_production_starts`, `::test_r03_guard_does_not_apply_outside_production`, `::test_redis_backend_is_reserved_not_silently_ignored`. Verified in the built image: `EXPECTED_REPLICAS=2` in staging fails at settings load.
+3. README → "Known limitations" states it.
+4. FR-SCALE-1 stays in the backlog. `tests/unit/test_rate_limiter_contract.py` is the contract a distributed backend must pass unchanged (add its factory to `BACKENDS`).
+
+Limits in force: API login 5/min per IP+user and 20/min per IP; refresh/token 60/min per IP; MCP 60/min per principal, mutations 10/min, `get_audit_logs` 5/min (API audit endpoint likewise). Pre-auth audit rows are capped per IP with the same limiter.
 
 ---
 

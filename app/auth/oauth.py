@@ -37,6 +37,7 @@ from app.auth.service import AuthService, TokenPair, VerifiedUser
 from core.config import Settings
 from core.security import Clock, hash_secret, utc_now
 from database.session import set_tenant_context
+from domain import audit
 from domain.errors import InvalidToken
 from domain.policies.permissions import Permission
 from domain.repositories import rbac as rbac_repo
@@ -287,6 +288,7 @@ class OAuthService:
         row = await token_repo.get_code_for_update(session, code_hash)
         if row is None:
             raise OAuthError("invalid_grant", "The authorization code is invalid.")
+        audit.identify(user_id=row.user_id, org_id=row.org_id, client_id=row.client_id)
         now = self._clock()
         if row.used_at is not None:
             # Code replay: revoke everything issued from the first redemption.

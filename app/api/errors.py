@@ -16,6 +16,7 @@ from fastapi.exceptions import RequestValidationError
 from fastapi.responses import JSONResponse
 from starlette.exceptions import HTTPException as StarletteHTTPException
 
+from domain import audit
 from domain.errors import (
     Conflict,
     DomainError,
@@ -69,8 +70,14 @@ def problem(
     return JSONResponse(body, status_code=status, headers=headers, media_type=PROBLEM_JSON)
 
 
+def _record(code: str, reason: str | None) -> None:
+    if (context := audit.current()) is not None:
+        context.fail(code, reason)
+
+
 async def _domain_error(request: Request, exc: Exception) -> JSONResponse:
     assert isinstance(exc, DomainError)
+    _record(exc.code, exc.reason)
     status = _status_for(exc)
     headers: dict[str, str] = {}
     if isinstance(exc, Unauthenticated):
@@ -91,6 +98,7 @@ async def _domain_error(request: Request, exc: Exception) -> JSONResponse:
 
 async def _validation_error(request: Request, exc: Exception) -> JSONResponse:
     assert isinstance(exc, RequestValidationError)
+    _record("invalid_argument", "request_validation")
     errors = [
         {"loc": list(err.get("loc", ())), "msg": err.get("msg", ""), "type": err.get("type", "")}
         for err in exc.errors()
@@ -106,7 +114,10 @@ async def _validation_error(request: Request, exc: Exception) -> JSONResponse:
 
 async def _http_error(request: Request, exc: Exception) -> JSONResponse:
     assert isinstance(exc, StarletteHTTPException)
-    code = {404: "not_found", 405: "method_not_allowed"}.get(exc.status_code, "http_error")
+    code = {404: "not_found", 405: "method_not_allowed", 413: "payload_too_large"}.get(
+        exc.status_code, "http_error"
+    )
+    _record(code, None)
     detail = exc.detail if isinstance(exc.detail, str) and exc.status_code < 500 else "Error."
     return problem(request, status=exc.status_code, code=code, detail=detail)
 

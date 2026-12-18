@@ -29,6 +29,7 @@ from core.passwords import PasswordHasherService, PasswordPolicyError, validate_
 from core.security import Clock, TokenService, hash_secret, utc_now
 from database.models import User
 from database.session import set_tenant_context
+from domain import audit
 from domain.errors import InvalidArgument, InvalidCredentials, InvalidToken
 from domain.principal import Principal
 from domain.repositories import tokens as token_repo
@@ -108,6 +109,8 @@ class AuthService:
             await asyncio.to_thread(self._hasher.dummy_verify, password)
             raise InvalidCredentials(reason="unknown_user")
         user = rows[0]
+        # Attribute the attempt (also a failed one) to the account it targets.
+        audit.identify(user_id=user.id, org_id=user.org_id)
         # Verify BEFORE checking is_active so every path costs one argon2 verification.
         valid = await asyncio.to_thread(self._hasher.verify, user.password_hash, password)
         if not valid:
@@ -155,6 +158,7 @@ class AuthService:
         row = await token_repo.get_by_hash_for_update(session, hash_secret(refresh_token))
         if row is None:
             raise InvalidRefreshToken(reason="unknown")
+        audit.identify(user_id=row.user_id, org_id=row.org_id, client_id=row.client_id)
         if row.audience != audience or row.client_id != client_id:
             raise InvalidRefreshToken(reason="wrong_audience_or_client")
         now = self._clock()

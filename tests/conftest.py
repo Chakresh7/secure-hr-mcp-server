@@ -8,6 +8,7 @@ silently skipped.
 
 from __future__ import annotations
 
+import logging
 from collections.abc import AsyncIterator, Iterator
 
 import pytest
@@ -17,10 +18,29 @@ from testcontainers.community.postgres import PostgresContainer
 
 from tests.support.db import PgServer, bootstrap_roles, new_server, run_alembic
 from tests.support.guards import assert_real_authorization
+from tests.support.leak_scan import LeakCollector
 
 pytest_plugins = ["tests.support.app_fixtures", "tests.support.live_stack"]
 
 MAIN_DB = "hr_test"
+_LEAKS = LeakCollector()
+
+
+def pytest_configure(config: pytest.Config) -> None:
+    """Phase 9: scan every log record of the session for secrets."""
+    logging.getLogger().addHandler(_LEAKS)
+
+
+def pytest_sessionfinish(session: pytest.Session, exitstatus: int) -> None:
+    if _LEAKS.hits:
+        reporter = session.config.pluginmanager.get_plugin("terminalreporter")
+        if reporter is not None:
+            reporter.section("SECRET LEAKS IN LOGS", sep="!", red=True)
+            for hit in _LEAKS.hits[:50]:
+                reporter.line(hit, red=True)
+        session.exitstatus = pytest.ExitCode.TESTS_FAILED
+
+
 POSTGRES_IMAGE = "postgres:16-alpine"
 
 

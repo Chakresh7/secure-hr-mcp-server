@@ -14,6 +14,7 @@ from app.schemas.auth import (
     TokenResponse,
 )
 from app.services import AppServices
+from domain import audit
 from domain.errors import RateLimited
 
 router = APIRouter(prefix="/auth", tags=["auth"])
@@ -39,6 +40,7 @@ async def login(
 ) -> TokenResponse:
     ip = client_ip(request)
     settings = services.settings
+    audit.annotate(login_fp=audit.login_fingerprint(services.audit_key, body.username))
     await _limit(services, f"login_ip:{ip}", settings.login_rate_limit_per_ip)
     await _limit(
         services, f"login_user:{ip}:{body.username.lower()}", settings.login_rate_limit_per_user

@@ -46,4 +46,8 @@ class AuditLog(Base):
         Index("ix_audit_logs_timestamp_brin", "timestamp", postgresql_using="brin"),
         Index("ix_audit_logs_org_user_ts", "org_id", "user_id", "timestamp"),
         Index("ix_audit_logs_org_action_ts", "org_id", "action", "timestamp"),
+        # No implicit RETURNING on insert: RETURNING makes PostgreSQL apply the
+        # SELECT policy (org_id = tenant) to the new row, which pre-auth rows
+        # (org_id NULL) can never pass. Writers never need the generated id.
+        {"implicit_returning": False},
     )

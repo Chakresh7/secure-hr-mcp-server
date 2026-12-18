@@ -11,6 +11,7 @@
 from __future__ import annotations
 
 import functools
+import logging
 from collections.abc import Awaitable, Callable, Mapping
 from dataclasses import dataclass
 from types import MappingProxyType
@@ -20,6 +21,7 @@ from fastmcp import FastMCP
 from fastmcp.exceptions import PromptError, ResourceError, ToolError
 from fastmcp.server.auth import AuthContext, require_scopes
 
+from domain import audit
 from domain.errors import DomainError
 from domain.policies.permissions import Permission
 from mcp_server import context as request_ctx
@@ -33,10 +35,13 @@ class ToolPolicy:
     scopes: frozenset[Permission]
     #: Why an entry needs no scope (record-level rule decides in the service).
     note: str = ""
+    #: Changes data: audited with an intent row first, stricter rate limit, and
+    #: must be registered with read_only=False (checked at registration).
+    mutating: bool = False
 
 
-def _p(*permissions: Permission, note: str = "") -> ToolPolicy:
-    return ToolPolicy(frozenset(permissions), note)
+def _p(*permissions: Permission, note: str = "", mutating: bool = False) -> ToolPolicy:
+    return ToolPolicy(frozenset(permissions), note, mutating)
 
 
 TOOL_POLICIES: Mapping[str, ToolPolicy] = MappingProxyType(
@@ -47,18 +52,18 @@ TOOL_POLICIES: Mapping[str, ToolPolicy] = MappingProxyType(
         # Record rule READ_EMPLOYEE decides SELF (employee:read) vs ORG (read_all).
         "get_employee": _p(P.EMPLOYEE_READ),
         "list_employees": _p(P.EMPLOYEE_READ_ALL),
-        "create_employee": _p(P.EMPLOYEE_CREATE),
-        "update_employee": _p(P.EMPLOYEE_UPDATE),
-        "deactivate_employee": _p(P.EMPLOYEE_DELETE),
+        "create_employee": _p(P.EMPLOYEE_CREATE, mutating=True),
+        "update_employee": _p(P.EMPLOYEE_UPDATE, mutating=True),
+        "deactivate_employee": _p(P.EMPLOYEE_DELETE, mutating=True),
         # attendance
         "get_my_attendance": _p(P.ATTENDANCE_READ),
         "get_employee_attendance": _p(P.ATTENDANCE_READ_ALL),
         # leave
         "get_my_leaves": _p(P.LEAVE_READ),
-        "submit_leave_request": _p(P.LEAVE_CREATE),
+        "submit_leave_request": _p(P.LEAVE_CREATE, mutating=True),
         "get_all_leave_requests": _p(P.LEAVE_READ_ALL),
-        "approve_leave_request": _p(P.LEAVE_APPROVE),
-        "reject_leave_request": _p(P.LEAVE_APPROVE),
+        "approve_leave_request": _p(P.LEAVE_APPROVE, mutating=True),
+        "reject_leave_request": _p(P.LEAVE_APPROVE, mutating=True),
         # departments
         "list_departments": _p(P.DEPARTMENT_READ),
         "get_department_employees": _p(P.DEPARTMENT_READ, P.EMPLOYEE_READ_ALL),
@@ -130,9 +135,15 @@ def _guarded(
             return await fn(*args, **kwargs)
         except DomainError as exc:
             await _rollback()
-            raise error(domain_error_message(exc)) from None
-        except BaseException:
+            if (context := audit.current()) is not None:
+                context.fail(exc.code, exc.reason)
+            # An expected, coded refusal: logged by FastMCP at INFO, not as an ERROR
+            # with a traceback (Phase 8 finding F8-3).
+            raise error(domain_error_message(exc), log_level=logging.INFO) from None
+        except BaseException as exc:
             await _rollback()
+            if (context := audit.current()) is not None:
+                context.fail("internal", type(exc).__name__)
             raise
 
     return wrapper
@@ -148,6 +159,9 @@ def secured_tool(
     idempotent: bool | None = None,
 ) -> Callable[[Callable[..., Any]], Any]:
     """The only way tools are registered: the gate comes from TOOL_POLICIES."""
+    policy = TOOL_POLICIES.get(name)
+    if policy is not None and policy.mutating == read_only:
+        raise RuntimeError(f"tool '{name}': read_only disagrees with its policy's mutating flag")
     annotations: dict[str, Any] = {"readOnlyHint": read_only, "destructiveHint": destructive}
     if idempotent is not None:
         annotations["idempotentHint"] = idempotent

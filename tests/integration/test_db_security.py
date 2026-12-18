@@ -225,3 +225,9 @@ async def test_runtime_can_update_only_mutable_employee_columns(db: AsyncConnect
         "UPDATE employees SET id = gen_random_uuid() WHERE id = :id",
         {"id": employee},
     )
+
+
+async def test_runtime_role_has_a_statement_timeout(app_engine: AsyncEngine) -> None:
+    """Phase 9 (T-D2): every hr_app session is capped at 5 s per statement."""
+    async with app_engine.connect() as conn:
+        assert await conn.scalar(text("SHOW statement_timeout")) == "5s"

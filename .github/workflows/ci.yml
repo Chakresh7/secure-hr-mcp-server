@@ -1,0 +1,62 @@
+name: ci
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+# Least privilege for the workflow token.
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  quality:
+    name: lint, types, architecture
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: astral-sh/setup-uv@v5
+        with:
+          python-version: "3.12"
+      - run: uv sync --frozen
+      - run: uv run ruff check .
+      - run: uv run ruff format --check .
+      - run: uv run mypy
+      - run: uv run lint-imports
+
+  tests:
+    name: tests (PostgreSQL 16 via testcontainers)
+    runs-on: ubuntu-latest  # Docker is available on GitHub-hosted Linux runners
+    steps:
+      - uses: actions/checkout@v4
+      - uses: astral-sh/setup-uv@v5
+        with:
+          python-version: "3.12"
+      - run: uv sync --frozen
+      # Integration and security tests ERROR (never skip) without Docker.
+      - run: uv run pytest -q --cov --cov-report=term
+
+  supply-chain:
+    name: dependency audit and secret scan
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: astral-sh/setup-uv@v5
+        with:
+          python-version: "3.12"
+      - name: pip-audit (locked dependencies, hashed)
+        run: |
+          uv export --frozen --format requirements-txt --no-emit-project > requirements.lock.txt
+          uvx pip-audit==2.10.1 -r requirements.lock.txt --disable-pip --progress-spinner off
+      - name: detect-secrets (against the audited baseline)
+        # Values in env: the scanner's keyword rule otherwise flags its own invocation.
+        env:
+          DETECTOR: detect-secrets==1.5.0
+          BASELINE_FILE: .secrets.baseline
+        run: |
+          git ls-files | grep -v '^uv\.lock$' \
+            | xargs uvx --from "$DETECTOR" detect-secrets-hook --baseline "$BASELINE_FILE"

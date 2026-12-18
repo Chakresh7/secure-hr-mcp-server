@@ -29,3 +29,5 @@ class AuditOutcome(StrEnum):
     ALLOWED = "allowed"
     DENIED = "denied"
     ERROR = "error"
+    #: Intent row written before a mutation executes (Phase 9, migration 0009).
+    ATTEMPTED = "attempted"

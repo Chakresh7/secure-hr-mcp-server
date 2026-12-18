@@ -16,6 +16,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.services import AppServices
 from core.security import TokenError
+from domain import audit
 from domain.errors import InvalidToken, Unauthenticated
 from domain.policies.permissions import Permission
 from domain.policies.registry import POLICY
@@ -62,6 +63,7 @@ async def get_principal(
     if claims.client_id is not None or claims.scopes is not None:
         # API tokens never carry OAuth client/scope claims.
         raise InvalidToken(reason="unexpected_oauth_claims")
+    audit.identify(user_id=claims.subject, org_id=claims.org_id)
     return await services.principals.load(
         session,
         user_id=claims.subject,

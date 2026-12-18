@@ -26,6 +26,7 @@ from domain.dto.views import (
     LeaveTypeView,
     Page,
     PolicyDocumentView,
+    untrusted,
 )
 from domain.errors import Conflict, InvalidArgument, NotFound
 from domain.pagination import decode_cursor, encode_cursor
@@ -68,9 +69,9 @@ def _leave_view(row: AnyRow) -> LeaveRequestView:
         end_date=row.end_date,
         days=(row.end_date - row.start_date).days + 1,
         status=str(row.status),
-        reason=row.reason,
+        reason=untrusted(row.reason),
         decided_at=row.decided_at,
-        decision_note=row.decision_note,
+        decision_note=untrusted(row.decision_note),
     )
 
 
