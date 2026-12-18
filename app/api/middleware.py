@@ -1,7 +1,4 @@
-"""Pure-ASGI middleware: request IDs and baseline response headers.
-
-Phase 9 extends the header set (HSTS, CSP on HTML pages, ...).
-"""
+"""Pure-ASGI request-ID middleware (security headers: core.asgi, Phase 9)."""
 
 from __future__ import annotations
 
@@ -34,25 +31,3 @@ class RequestIdMiddleware:
             await send(message)
 
         await self.app(scope, receive, send_with_id)
-
-
-class BaselineSecurityHeadersMiddleware:
-    """nosniff everywhere; responses are not cacheable unless a route opts in."""
-
-    def __init__(self, app: ASGIApp) -> None:
-        self.app = app
-
-    async def __call__(self, scope: Scope, receive: Receive, send: Send) -> None:
-        if scope["type"] != "http":
-            await self.app(scope, receive, send)
-            return
-
-        async def send_with_headers(message: Message) -> None:
-            if message["type"] == "http.response.start":
-                headers = MutableHeaders(scope=message)
-                headers.setdefault("X-Content-Type-Options", "nosniff")
-                headers.setdefault("Cache-Control", "no-store")
-                headers.setdefault("Referrer-Policy", "no-referrer")
-            await send(message)
-
-        await self.app(scope, receive, send_with_headers)

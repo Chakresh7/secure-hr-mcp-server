@@ -12,6 +12,7 @@ from app.api.routes.auth import client_ip
 from app.auth.oauth import AuthorizationRedirectError, OAuthError, build_redirect
 from app.auth.pages import CSRF_COOKIE, authorize_page, error_page
 from app.services import AppServices
+from domain import audit
 from domain.errors import InvalidCredentials, RateLimited
 from domain.policies.permissions import Permission
 
@@ -21,6 +22,8 @@ _NO_STORE = {"Cache-Control": "no-store", "Pragma": "no-cache"}
 
 
 def _oauth_error(exc: OAuthError) -> JSONResponse:
+    if (context := audit.current()) is not None:
+        context.fail(exc.error, exc.description)
     headers = dict(_NO_STORE)
     if exc.status == 401:
         headers["WWW-Authenticate"] = 'Basic realm="oauth"'
@@ -82,19 +85,27 @@ async def authorize_submit(
     try:
         sealed = await services.oauth.unseal(session, auth_request, csrf_cookie=csrf)
     except OAuthError as exc:
+        if (context := audit.current()) is not None:
+            context.fail(exc.error, exc.description)
         return error_page(exc.description)
 
+    if (context := audit.current()) is not None:
+        context.client_id = sealed.client_id
     if action == "deny":
+        audit.annotate(consent="denied")
         return _redirect_error(
             services, sealed.redirect_uri, "access_denied", "The user denied access.", sealed.state
         )
     if action != "approve":
         return error_page("Invalid action.")
 
+    audit.annotate(login_fp=audit.login_fingerprint(services.audit_key, username))
     try:
         await _limit_login(services, client_ip(request), username)
         user = await services.auth.verify_credentials(session, login=username, password=password)
     except (InvalidCredentials, RateLimited) as exc:
+        if (context := audit.current()) is not None:
+            context.fail(exc.code, exc.reason)
         message = (
             "Too many attempts. Try again later."
             if isinstance(exc, RateLimited)

@@ -11,12 +11,16 @@ from contextlib import asynccontextmanager
 from fastapi import FastAPI
 from fastapi.middleware.cors import CORSMiddleware
 
+from app.api.audit import ApiAuditMiddleware
 from app.api.errors import install_exception_handlers
-from app.api.middleware import BaselineSecurityHeadersMiddleware, RequestIdMiddleware
-from app.api.routes import admin_rbac, admin_users, auth, oauth, public
+from app.api.middleware import RequestIdMiddleware
+from app.api.routes import admin_audit, admin_rbac, admin_users, auth, oauth, public
 from app.services import AppServices
+from core.asgi import BodySizeLimitMiddleware, SecurityHeadersMiddleware
 from core.config import Settings, get_settings
+from core.logging import configure_logging
 from core.security import Clock, utc_now
+from domain import audit
 from domain.policies.catalog import verify_catalog
 from domain.policies.registry import POLICY
 
@@ -25,6 +29,8 @@ API_PREFIX = "/api/v1"
 
 def create_app(settings: Settings | None = None, *, clock: Clock = utc_now) -> FastAPI:
     settings = settings or get_settings()
+    configure_logging(settings)
+    audit.install()
     # Built eagerly so a missing/invalid signing key fails at startup, not on first login.
     services = AppServices.build(settings, clock=clock)
 
@@ -59,7 +65,11 @@ def create_app(settings: Settings | None = None, *, clock: Clock = utc_now) -> F
             allow_methods=["GET", "POST", "PATCH", "PUT", "DELETE"],
             allow_headers=["Authorization", "Content-Type", "X-Request-ID"],
         )
-    app.add_middleware(BaselineSecurityHeadersMiddleware)
+    # Added inner -> outer. Outermost first: request id, audit (sees every
+    # outcome, including 413), headers (also on 413), body cap.
+    app.add_middleware(BodySizeLimitMiddleware, max_bytes=settings.api_max_body_bytes)
+    app.add_middleware(SecurityHeadersMiddleware, hsts=settings.oauth_issuer.startswith("https://"))
+    app.add_middleware(ApiAuditMiddleware, writer=services.audit)
     app.add_middleware(RequestIdMiddleware)
 
     app.include_router(public.router)
@@ -67,4 +77,5 @@ def create_app(settings: Settings | None = None, *, clock: Clock = utc_now) -> F
     app.include_router(auth.router, prefix=API_PREFIX)
     app.include_router(admin_users.router, prefix=API_PREFIX)
     app.include_router(admin_rbac.router, prefix=API_PREFIX)
+    app.include_router(admin_audit.router, prefix=API_PREFIX)
     return app
