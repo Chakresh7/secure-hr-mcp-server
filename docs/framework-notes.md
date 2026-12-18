@@ -74,3 +74,10 @@ Full evidence is in [security/g5-verification.md](security/g5-verification.md). 
 - **Errors:** raise `ToolError` / `ResourceError` / `PromptError` with a safe message. `mask_error_details=True` hides unexpected exceptions.
 - **Starlette form parsing** (`Form(...)`) needs `python-multipart` (now an explicit dependency).
 - **Docker:** `uv sync --frozen --no-dev --no-install-project` for the runtime stage; dev-only tools in a separate stage.
+
+## Phase 6 findings (FastMCP 4.2.10)
+- **Tool exceptions reach middleware only as a masked `ToolError`.** The original exception type and message are lost before `on_call_tool` sees them, so domain errors must be translated **inside the tool function**. `secured_tool()` wraps every tool and raises `ToolError("code: message (request_id=…)")`. A `ToolError` message is delivered even with `mask_error_details=True`; anything else is masked. Pinned by `test_tool_exceptions_reach_middleware_as_masked_tool_error`.
+- **Wrapping tools with `functools.wraps` is safe:** FastMCP follows `__wrapped__`, so the generated input schema (UUID formats, `Field` bounds, descriptions) is unchanged, even with `from __future__ import annotations`.
+- **`mcp.local_provider.list_tools()`** returns ALL registered tools with their `.auth` checks (unfiltered). `mcp.list_tools()` filters by the *current request's* token, so outside a request (startup) it hides every auth-gated tool. The startup coverage check therefore uses `local_provider`. `_RequireScopes.required_scopes` exposes a gate's scopes.
+- **Keyword-only tool parameters** (`*`) are supported. **List return types** are delivered as `structuredContent = {"result": [...]}`, with the output schema wrapped accordingly.
+- **The tool gate (L2) evaluates TOKEN scopes.** An over-scoped token (only possible with an AS bug) passes L2 and is then stopped by the service's L3 check on effective permissions (DB ∩ token). Test tokens must be realistic (role permissions), or discovery tests are meaningless.

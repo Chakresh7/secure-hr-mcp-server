@@ -2,7 +2,7 @@
 
 FastAPI (authorization server + admin API) and FastMCP (OAuth resource server) over PostgreSQL, with RBAC, record-level authorization and row-level security.
 
-> **Status: Phase 5 of 10 complete** (database; authentication; RBAC; OAuth 2.1 authorization server; MCP resource server with strict token verification; CLI client). The full README, with architecture diagrams, auth flows and role scenarios, is delivered in Phase 10. See [docs/implementation-plan/](docs/implementation-plan/README.md) for the plan and [docs/phase-reports/](docs/phase-reports/) for progress.
+> **Status: Phase 6 of 10 complete** (database; authentication; RBAC; OAuth 2.1 authorization server; MCP resource server; 18 HR tools behind tool-level authorization). The full README, with architecture diagrams, auth flows and role scenarios, is delivered in Phase 10. See [docs/implementation-plan/](docs/implementation-plan/README.md) for the plan and [docs/phase-reports/](docs/phase-reports/) for progress.
 
 ## Quick start
 
@@ -63,7 +63,17 @@ Bootstrap an additional admin (the password comes from `CREATE_ADMIN_PASSWORD` o
 | GET/POST | `/oauth/authorize` (PKCE S256, login + consent) | public (OAuth) |
 | POST | `/oauth/token` (`authorization_code`, `refresh_token`), `/oauth/revoke` | public (OAuth) |
 
-MCP server (`:8001/mcp`, streamable HTTP): accepts only tokens with `aud` = `MCP_RESOURCE_URI`, verified by `HrTokenVerifier`. Protected resource metadata is at `/.well-known/oauth-protected-resource/mcp`. Tool so far: `whoami`.
+MCP server (`:8001/mcp`, streamable HTTP): accepts only tokens with `aud` = `MCP_RESOURCE_URI`, verified by `HrTokenVerifier`. Protected resource metadata is at `/.well-known/oauth-protected-resource/mcp`.
+
+| Tools | Required scope (L2 gate; the service re-checks effective permissions) |
+|-------|------|
+| `whoami`, `get_user_permissions` | authenticated (others' permissions: `rbac:read`) |
+| `get_my_profile` · `get_my_attendance` · `get_my_leaves` · `submit_leave_request` | `employee:read` · `attendance:read` · `leave:read` · `leave:create` |
+| `get_employee`, `list_employees` · `create_employee` · `update_employee` · `deactivate_employee` | `employee:read_all` · `employee:create` · `employee:update` · `employee:delete` |
+| `get_employee_attendance` · `get_all_leave_requests` · `approve/reject_leave_request` | `attendance:read_all` · `leave:read_all` · `leave:approve` |
+| `list_departments` · `get_department_employees` · `get_audit_logs` | `department:read` · `+ employee:read_all` · `audit:read` |
+
+Self-service tools take no employee identifier: they always act on the caller.
 
 **Known limitation (risk R-01):** after a normal logout, the access token stays valid until it expires (at most 15 minutes). Logout-all, password change, disabling a user and role changes invalidate tokens immediately.
 

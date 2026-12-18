@@ -132,7 +132,7 @@ def test_permission_strings_live_only_in_the_catalogue() -> None:
     """No hard-coded permission literals in application code (use the Permission enum)."""
     allowed = {PROJECT / "domain" / "policies" / "permissions.py"}
     offenders = []
-    for package in ("app", "core", "database", "domain"):
+    for package in ("app", "core", "database", "domain", "mcp_server", "mcp_client"):
         for path in (PROJECT / package).rglob("*.py"):
             if path in allowed:
                 continue
