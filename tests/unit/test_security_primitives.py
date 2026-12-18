@@ -202,8 +202,22 @@ def test_production_requires_https_and_strong_argon2() -> None:
             environment=Environment.PRODUCTION,
             oauth_issuer="https://auth.corp.test",
             mcp_resource_uri="https://mcp.corp.test/mcp",
+            oauth_request_key="k" * 32,
             password_hash_memory_kib=8192,
         )
+
+
+def test_oauth_request_key_required_in_production_and_must_be_long() -> None:
+    production = {
+        "environment": Environment.PRODUCTION,
+        "oauth_issuer": "https://auth.corp.test",
+        "mcp_resource_uri": "https://mcp.corp.test/mcp",
+    }
+    with pytest.raises(ValidationError, match="OAUTH_REQUEST_KEY is required"):
+        _settings(**production)
+    with pytest.raises(ValidationError, match="at least 32"):
+        _settings(oauth_request_key="short")
+    _settings(**production, oauth_request_key="k" * 32)
 
 
 def test_only_one_key_source() -> None:
