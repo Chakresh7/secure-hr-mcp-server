@@ -45,6 +45,12 @@ async def test_role_attributes(db: AsyncConnection) -> None:
     assert owned == 0
 
 
+async def test_owner_can_assume_but_does_not_inherit_auth_role(db: AsyncConnection) -> None:
+    """hr_owner must not inherit hr_auth's cross-tenant users policy (FORCE RLS)."""
+    assert await scalar(db, "SELECT pg_has_role('hr_owner', 'hr_auth', 'MEMBER')")
+    assert not await scalar(db, "SELECT pg_has_role('hr_owner', 'hr_auth', 'USAGE')")
+
+
 @pytest.mark.parametrize(
     "statement",
     [

@@ -17,6 +17,8 @@ from testcontainers.community.postgres import PostgresContainer
 
 from tests.support.db import PgServer, bootstrap_roles, new_server, run_alembic
 
+pytest_plugins = ["tests.support.app_fixtures"]
+
 MAIN_DB = "hr_test"
 POSTGRES_IMAGE = "postgres:16-alpine"
 
