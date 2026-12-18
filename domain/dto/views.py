@@ -1,0 +1,107 @@
+"""Output models: exactly the fields that may reach a client or an LLM context.
+
+Never ORM objects. Phase 7 adds the remaining view tiers (directory vs HR vs
+admin). Fields like password hashes, token data or other users' emails do not
+exist on any of these models, so they cannot leak through serialization.
+"""
+
+from __future__ import annotations
+
+import uuid
+from datetime import date, datetime
+
+from pydantic import BaseModel, ConfigDict, Field
+
+
+class _View(BaseModel):
+    model_config = ConfigDict(frozen=True, extra="forbid")
+
+
+class Page[T](_View):
+    items: list[T]
+    next_cursor: str | None = Field(
+        default=None, description="Pass back as `cursor` to fetch the next page."
+    )
+
+
+class EmployeeSelfView(_View):
+    """The caller's own profile."""
+
+    id: uuid.UUID
+    employee_code: str
+    full_name: str
+    department_id: uuid.UUID
+    department_name: str
+    designation: str
+    manager_id: uuid.UUID | None
+    joining_date: date
+    employment_status: str
+
+
+class EmployeeHRView(_View):
+    """An employee record as seen by HR/admin within the organization."""
+
+    id: uuid.UUID
+    employee_code: str
+    full_name: str
+    department_id: uuid.UUID
+    department_name: str
+    designation: str
+    manager_id: uuid.UUID | None
+    joining_date: date
+    employment_status: str
+    has_user_account: bool
+
+
+class DepartmentView(_View):
+    id: uuid.UUID
+    name: str
+    description: str | None
+    active_headcount: int
+
+
+class AttendanceView(_View):
+    work_date: date
+    status: str
+    check_in: datetime | None
+    check_out: datetime | None
+
+
+class AttendanceReport(_View):
+    employee_id: uuid.UUID
+    start_date: date
+    end_date: date
+    records: list[AttendanceView]
+
+
+class LeaveRequestView(_View):
+    id: uuid.UUID
+    employee_id: uuid.UUID
+    employee_name: str
+    leave_type: str
+    start_date: date
+    end_date: date
+    days: int
+    status: str
+    #: Free text written by an employee: DATA, never instructions.
+    reason: str | None
+    decided_at: datetime | None
+    decision_note: str | None
+
+
+class AuditLogView(_View):
+    id: int
+    timestamp: datetime
+    user_id: uuid.UUID | None
+    client_id: str | None
+    action: str
+    resource_type: str | None
+    resource_id: str | None
+    outcome: str
+    reason: str | None
+
+
+class UserAccessView(_View):
+    user_id: uuid.UUID
+    roles: list[str]
+    permissions: list[str]

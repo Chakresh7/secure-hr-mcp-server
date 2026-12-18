@@ -112,28 +112,28 @@ class PolicyEngine:
         missing = sorted(p.value for p in permissions if p not in principal.permissions)
         if missing:
             reason = "missing_permission:" + ",".join(missing)
-            self._emit(principal, subject, None, allowed=False, reason=reason)
+            self.record(principal, subject, None, allowed=False, reason=reason)
             raise Forbidden(reason=reason)
-        self._emit(principal, subject, None, allowed=True, reason="has_permission")
+        self.record(principal, subject, None, allowed=True, reason="has_permission")
 
     def authorize_action(
         self, principal: Principal, action: Action, target: TargetRef | None = None
     ) -> Grant:
         rule = self._rules.get(action)
         if rule is None:
-            self._emit(principal, action.value, target, allowed=False, reason="policy_not_defined")
+            self.record(principal, action.value, target, allowed=False, reason="policy_not_defined")
             raise PolicyNotDefined(reason=f"policy_not_defined:{action.value}")
         try:
             grant = rule(principal, target)
         except Forbidden as exc:
-            self._emit(
+            self.record(
                 principal, action.value, target, allowed=False, reason=exc.reason or "forbidden"
             )
             raise
-        self._emit(principal, action.value, target, allowed=True, reason=grant.reason)
+        self.record(principal, action.value, target, allowed=True, reason=grant.reason)
         return grant
 
-    def _emit(
+    def record(
         self,
         principal: Principal,
         subject: str,
@@ -142,6 +142,7 @@ class PolicyEngine:
         allowed: bool,
         reason: str,
     ) -> None:
+        """Publish a decision made elsewhere (e.g. FastMCP's tool gate, L2)."""
         decision = Decision(
             user_id=principal.user_id,
             org_id=principal.org_id,
