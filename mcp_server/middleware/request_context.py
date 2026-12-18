@@ -13,6 +13,7 @@ from fastmcp.server.middleware import Middleware, MiddlewareContext
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
 from database.session import set_tenant_context
+from domain import audit
 from domain.errors import DomainError
 from mcp_server import context as ctx
 from mcp_server.auth.verifier import HrAccessToken
@@ -37,7 +38,10 @@ class RequestContextMiddleware(Middleware):
             # Unreachable over HTTP (the bearer middleware rejects first), but fail
             # closed for any transport where no verified token exists (e.g. STDIO).
             raise AuthorizationError("Authentication required.")
-        principal = dataclasses.replace(token.principal, request_id=uuid.uuid4().hex)
+        # One request id per request, shared with its audit row.
+        record = audit.current()
+        request_id = record.request_id if record and record.request_id else uuid.uuid4().hex
+        principal = dataclasses.replace(token.principal, request_id=request_id)
 
         async with self._session_factory() as session:
             principal_token = ctx._principal.set(principal)

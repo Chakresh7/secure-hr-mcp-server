@@ -195,7 +195,7 @@ def register(mcp: FastMCP[Any]) -> None:
         until: datetime | None = None,
         user_id: uuid.UUID | None = None,
         action: Annotated[str | None, Field(max_length=128)] = None,
-        outcome: Literal["allowed", "denied", "error"] | None = None,
+        outcome: Literal["allowed", "denied", "error", "attempted"] | None = None,
         limit: Annotated[int, Field(ge=1, le=500)] = 100,
         cursor: Cursor = None,
     ) -> Page[AuditLogView]:
