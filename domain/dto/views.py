@@ -53,6 +53,27 @@ class EmployeeHRView(_View):
     has_user_account: bool
 
 
+class EmployeeAdminView(_View):
+    """HR view plus account state, for user administrators (user:manage)."""
+
+    id: uuid.UUID
+    employee_code: str
+    full_name: str
+    department_id: uuid.UUID
+    department_name: str
+    designation: str
+    manager_id: uuid.UUID | None
+    joining_date: date
+    employment_status: str
+    has_user_account: bool
+    username: str | None
+    account_active: bool | None
+
+
+#: What an employee lookup may return, chosen by scope and permissions (view tier).
+type EmployeeView = EmployeeSelfView | EmployeeHRView | EmployeeAdminView
+
+
 class DepartmentView(_View):
     id: uuid.UUID
     name: str
