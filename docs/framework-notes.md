@@ -46,3 +46,9 @@ Every framework API used by the project is recorded here with the version it was
 - **coverage.py:** SQLAlchemy asyncio switches greenlets, so `concurrency = ["greenlet", "thread"]` is required. Without it, lines after an `await` are missed and coverage is under-reported (the auth service showed 68% instead of 96%).
 - **PostgreSQL 16, role grants:** `GRANT hr_auth TO hr_owner WITH INHERIT FALSE, SET TRUE`. With the default INHERIT, `hr_owner` inherited `hr_auth`'s cross-tenant RLS policy on `users`, which undermined FORCE RLS for the owner role (found by `test_auth_under_forced_rls.py`). Objects in schema `authn` are therefore created, granted and dropped while `SET ROLE hr_auth`.
 - **base64 cursors:** `base64.urlsafe_b64decode` silently drops invalid characters. Use `b64decode(..., altchars=b"-_", validate=True)` for strict parsing.
+
+## Phase 4 findings
+
+- **PostgreSQL READ COMMITTED + `FOR UPDATE` with joins (race condition, found by test):** `SELECT … FROM users JOIN user_roles … FOR UPDATE OF users` waits for a competing transaction, then re-checks only the *locked* rows (EvalPlanQual). It reuses its original snapshot of the joined `user_roles` rows, so a concurrently removed admin role still looked present, and two admins could demote each other to zero. **Fix:** a per-organization `pg_advisory_xact_lock(hashtextextended('admin-guard:<org>', 0))` taken before counting admins, then the count as a *new* statement (fresh snapshot). Advisory lock functions are executable by `hr_app` by default.
+- **SQLAlchemy 2.1:** `conn.execute(insert(T), [])` (an empty parameter list) is deprecated and inserts a defaults-only row. Guard bulk inserts against empty lists.
+- **ruff S608 / f-string SQL:** a `# noqa` placed after an opening `f"""` becomes part of the string. Validated identifiers are substituted into a plain template with `.replace()` instead.

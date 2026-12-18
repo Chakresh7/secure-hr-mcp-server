@@ -81,7 +81,10 @@ async def create_account(
         ).scalar_one()
         role_ids = (await conn.execute(select(Role.id).where(Role.name.in_(roles)))).scalars().all()
         assert len(role_ids) == len(roles), f"unknown role in {roles}"
-        await conn.execute(insert(UserRole), [{"user_id": user_id, "role_id": r} for r in role_ids])
+        if role_ids:
+            await conn.execute(
+                insert(UserRole), [{"user_id": user_id, "role_id": r} for r in role_ids]
+            )
         employee_id = (
             await conn.execute(
                 insert(Employee)

@@ -2,7 +2,7 @@
 
 FastAPI (authorization server + admin API) and FastMCP (OAuth resource server) over PostgreSQL, with RBAC, record-level authorization and row-level security.
 
-> **Status: Phase 3 of 10 complete** (database; FastAPI authentication and tenant-scoped user administration). The full README, with architecture diagrams, auth flows and role scenarios, is delivered in Phase 10. See [docs/implementation-plan/](docs/implementation-plan/README.md) for the plan and [docs/phase-reports/](docs/phase-reports/) for progress.
+> **Status: Phase 4 of 10 complete** (database; authentication; tenant-scoped user administration; central RBAC policy engine and role administration). The full README, with architecture diagrams, auth flows and role scenarios, is delivered in Phase 10. See [docs/implementation-plan/](docs/implementation-plan/README.md) for the plan and [docs/phase-reports/](docs/phase-reports/) for progress.
 
 ## Quick start
 
@@ -29,7 +29,7 @@ curl -s localhost:8000/api/v1/auth/me -H "Authorization: Bearer <access_token>"
 Bootstrap an additional admin (the password comes from `CREATE_ADMIN_PASSWORD` or a prompt):
 `uv run python -m scripts.create_admin --org acme --username root.admin --email root.admin@acme.example`
 
-## API (Phase 3)
+## API (Phases 3–4)
 
 | Method | Path | Auth |
 |--------|------|------|
@@ -38,6 +38,9 @@ Bootstrap an additional admin (the password comes from `CREATE_ADMIN_PASSWORD` o
 | POST | `/api/v1/auth/logout`, `/logout-all`, `/change-password` | bearer |
 | GET | `/api/v1/auth/me` | bearer |
 | POST/GET/PATCH | `/api/v1/admin/users[/{id}[/disable]]` | `user:manage`, own organization only |
+| GET | `/api/v1/admin/roles`, `/api/v1/admin/permissions` | `rbac:read` |
+| GET | `/api/v1/admin/users/{id}/permissions` | self always; others `rbac:read` |
+| PUT/DELETE | `/api/v1/admin/users/{id}/roles/{role}` | `role:manage`, own organization only |
 | GET | `/.well-known/jwks.json`, `/healthz`, `/readyz` | public |
 
 **Known limitation (risk R-01):** after a normal logout, the access token stays valid until it expires (at most 15 minutes). Logout-all, password change, disabling a user and role changes invalidate tokens immediately.
