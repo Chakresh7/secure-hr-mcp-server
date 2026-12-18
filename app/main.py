@@ -13,10 +13,12 @@ from fastapi.middleware.cors import CORSMiddleware
 
 from app.api.errors import install_exception_handlers
 from app.api.middleware import BaselineSecurityHeadersMiddleware, RequestIdMiddleware
-from app.api.routes import admin_users, auth, public
+from app.api.routes import admin_rbac, admin_users, auth, public
 from app.services import AppServices
 from core.config import Settings, get_settings
 from core.security import Clock, utc_now
+from domain.policies.catalog import verify_catalog
+from domain.policies.registry import POLICY
 
 API_PREFIX = "/api/v1"
 
@@ -29,13 +31,17 @@ def create_app(settings: Settings | None = None, *, clock: Clock = utc_now) -> F
     @asynccontextmanager
     async def lifespan(_: FastAPI) -> AsyncIterator[None]:
         try:
+            # Refuse to serve with an incomplete policy set or a drifted catalogue.
+            POLICY.assert_complete()
+            async with services.session_factory() as session:
+                await verify_catalog(session)
             yield
         finally:
             await services.engine.dispose()
 
     app = FastAPI(
         title="Secure HR API",
-        version="0.3.0",
+        version="0.4.0",
         lifespan=lifespan,
         # Interactive docs only in dev: no schema disclosure elsewhere.
         openapi_url="/openapi.json" if settings.is_dev else None,
@@ -59,4 +65,5 @@ def create_app(settings: Settings | None = None, *, clock: Clock = utc_now) -> F
     app.include_router(public.router)
     app.include_router(auth.router, prefix=API_PREFIX)
     app.include_router(admin_users.router, prefix=API_PREFIX)
+    app.include_router(admin_rbac.router, prefix=API_PREFIX)
     return app

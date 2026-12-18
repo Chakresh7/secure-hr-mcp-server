@@ -13,6 +13,7 @@ from core.rate_limit import InMemoryRateLimiter, RateLimiter
 from core.security import Clock, KeyRing, TokenService, utc_now
 from database.session import create_runtime_engine, create_session_factory
 from domain.services.principal_loader import PrincipalLoader
+from domain.services.rbac_service import RbacService
 from domain.services.user_service import UserService
 
 
@@ -28,6 +29,7 @@ class AppServices:
     principals: PrincipalLoader
     auth: AuthService
     users: UserService
+    rbac: RbacService
 
     @classmethod
     def build(cls, settings: Settings, *, clock: Clock = utc_now) -> AppServices:
@@ -49,4 +51,5 @@ class AppServices:
             principals=PrincipalLoader(),
             auth=AuthService(settings=settings, tokens=tokens, hasher=hasher, clock=clock),
             users=UserService(hasher),
+            rbac=RbacService(),
         )

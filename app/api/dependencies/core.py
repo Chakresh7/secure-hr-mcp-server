@@ -17,8 +17,8 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from app.services import AppServices
 from core.security import TokenError
 from domain.errors import InvalidToken, Unauthenticated
-from domain.policies.guards import ensure_permissions
 from domain.policies.permissions import Permission
+from domain.policies.registry import POLICY
 from domain.principal import Principal
 
 
@@ -78,7 +78,7 @@ def require_permission(*permissions: Permission) -> Callable[..., Awaitable[Prin
     """Route guard: all listed permissions are required (deny by default)."""
 
     async def dependency(principal: PrincipalDep) -> Principal:
-        ensure_permissions(principal, *permissions)
+        POLICY.authorize(principal, *permissions)
         return principal
 
     return dependency
