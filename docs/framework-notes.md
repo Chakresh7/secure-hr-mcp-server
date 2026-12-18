@@ -17,6 +17,7 @@ Every framework API used by the project is recorded here with the version it was
 | alembic | 1.20.1 | Phase 2 |
 | pyjwt[crypto] / cryptography | 2.15.1 / 51.0.1 | Phase 3 (keygen in Phase 2) |
 | argon2-cffi | 25.1.0 | Phase 2 (seed), Phase 3 |
+| email-validator | (via pydantic EmailStr) | Phase 3 |
 | pytest / pytest-asyncio | 9.2.0 / 1.5.0 | Phase 2 |
 | testcontainers | 4.15.0 | Phase 2 |
 | PostgreSQL (image) | 16-alpine | Phase 2 |
@@ -34,3 +35,14 @@ Every framework API used by the project is recorded here with the version it was
   - RLS `WITH CHECK` violations raise SQLSTATE `42501`.
   - `citext` is a trusted extension, so the database owner can create it without superuser.
 - **Windows dev host:** Docker Desktop must be running for the integration tests (they error rather than skip when Docker is unavailable).
+
+## Phase 3 findings
+
+- **FastAPI 0.168, `Depends(scope="function")`:** a `yield` dependency with function scope exits *after the endpoint returns but before the response is sent*. The DB session uses it, so a failed commit becomes a 500 rather than a false 200. The default `"request"` scope exits after the response. A request-scoped dependency may not depend on a function-scoped one.
+- **FastAPI 0.168, nested routers:** `include_router()` keeps routers nested as `_IncludedRouter`, so `app.routes` no longer lists endpoint routes. Enumerate them with `fastapi.routing.iter_route_contexts(app.routes)`, the same API FastAPI's OpenAPI generator uses. `RouteContext.path` is the effective prefixed path and `.original_route` is the `APIRoute`.
+- **PyJWT 2.15:** `jwt.decode(..., algorithms=["ES256"])` pins the algorithm. `options={"require": [...]}` enforces claim presence. PyJWT refuses to *create* an HS256 token keyed with a PEM public key (`InvalidKeyError`), so the algorithm-confusion test builds that forgery by hand with `hmac`. `ECAlgorithm.to_jwk(key, as_dict=True)` produces JWKS entries.
+- **argon2-cffi 25.1:** `verify()` raises `VerifyMismatchError`, `VerificationError` or `InvalidHashError`. The wrapper maps all of them to `False`. Hashing and verification run in `asyncio.to_thread` (cffi releases the GIL), so logins don't block the event loop.
+- **email-validator:** rejects special-use TLDs such as `.test`. `.example` and `example.com` are accepted. Test data uses those.
+- **coverage.py:** SQLAlchemy asyncio switches greenlets, so `concurrency = ["greenlet", "thread"]` is required. Without it, lines after an `await` are missed and coverage is under-reported (the auth service showed 68% instead of 96%).
+- **PostgreSQL 16, role grants:** `GRANT hr_auth TO hr_owner WITH INHERIT FALSE, SET TRUE`. With the default INHERIT, `hr_owner` inherited `hr_auth`'s cross-tenant RLS policy on `users`, which undermined FORCE RLS for the owner role (found by `test_auth_under_forced_rls.py`). Objects in schema `authn` are therefore created, granted and dropped while `SET ROLE hr_auth`.
+- **base64 cursors:** `base64.urlsafe_b64decode` silently drops invalid characters. Use `b64decode(..., altchars=b"-_", validate=True)` for strict parsing.

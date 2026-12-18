@@ -48,7 +48,7 @@ Phase 8 approved.
 4. `core/logging.py` redaction processor. Configure uvicorn logging.
 5. `mcp_server/middleware/rate_limit.py`. Tighten slowapi limits on the API.
 6. Security headers middleware. CORS config. Origin validation for MCP.
-7. Migration `0008_audit_partitioning_or_hashchain` (per decision at review).
+7. Migration `0009_audit_partitioning_or_hashchain` (per decision at review).
 8. CI workflow: ruff, mypy, pytest (with Postgres service), pip-audit, detect-secrets.
 9. Write `docs/security/threat-model.md` (STRIDE from Phase 1, updated with test references) and `docs/security/hardening-checklist.md` with ✔ and the evidence for each row.
 

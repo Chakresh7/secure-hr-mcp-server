@@ -33,6 +33,8 @@ Maintained for the life of the project. Every change to a risk's status, conditi
 | After `deactivate_employee`: the target's API and MCP tokens → 401, and RT families revoked | 7 |
 | TTL validator rejects 60-min access tokens in non-dev settings | 3 |
 
+**Test status (2026-12-18, Phase 3):** API-side tests implemented and passing: logout semantics, logout-all, password change, disable (user and admin-initiated), TTL validator. MCP-side and role-change tests are due in Phases 4/5/7.
+
 **Revisit trigger.** A requirement for instant single-session revocation. Then add a `jti` denylist or per-session version.
 
 ---
