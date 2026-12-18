@@ -44,9 +44,8 @@ TOOL_POLICIES: Mapping[str, ToolPolicy] = MappingProxyType(
         "whoami": _p(note="authenticated: returns only the caller's own identity"),
         # employees
         "get_my_profile": _p(P.EMPLOYEE_READ),
-        # Phase 6 interim: employee:read_all. Phase 7 relaxes to employee:read once
-        # the record-level rule (self OR read_all) exists.
-        "get_employee": _p(P.EMPLOYEE_READ_ALL),
+        # Record rule READ_EMPLOYEE decides SELF (employee:read) vs ORG (read_all).
+        "get_employee": _p(P.EMPLOYEE_READ),
         "list_employees": _p(P.EMPLOYEE_READ_ALL),
         "create_employee": _p(P.EMPLOYEE_CREATE),
         "update_employee": _p(P.EMPLOYEE_UPDATE),

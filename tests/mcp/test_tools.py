@@ -21,10 +21,10 @@ from domain.policies.engine import Decision
 from domain.policies.permissions import ROLE_MATRIX, Permission, RoleName
 from domain.policies.registry import POLICY
 from mcp_client.rpc import RawMcp, RpcResult
-from tests.mcp.conftest import Stack
 from tests.security.access_matrix import ADMIN_TOOLS, DISCOVERY
 from tests.support.accounts import Account, Org, create_org
 from tests.support.app_fixtures import AccountFactory
+from tests.support.live_stack import Stack
 
 pytestmark = [pytest.mark.integration, pytest.mark.security]
 
@@ -119,7 +119,6 @@ async def test_every_tool_declares_output_schema_and_annotations(login: Any) -> 
     ("tool", "arguments"),
     [
         ("list_employees", {}),
-        ("get_employee", {"employee_id": str(uuid.uuid4())}),
         ("get_audit_logs", {}),
         ("deactivate_employee", {"employee_id": str(uuid.uuid4()), "reason": "test"}),
         ("approve_leave_request", {"request_id": str(uuid.uuid4())}),
@@ -144,7 +143,7 @@ async def test_employee_cannot_invoke_privileged_tools(
 
 
 async def test_employee_create_attempt_writes_nothing(
-    login: Any, owner_engine: AsyncEngine, org_a: Org
+    login: Any, setup_engine: AsyncEngine, org_a: Org
 ) -> None:
     caller = await login(("employee",))
     marker = f"Injected {uuid.uuid4().hex[:8]}"
@@ -155,7 +154,7 @@ async def test_employee_create_attempt_writes_nothing(
         designation="X",
         joining_date="2026-01-05",
     )
-    async with owner_engine.connect() as conn:
+    async with setup_engine.connect() as conn:
         count = (
             await conn.execute(
                 text("SELECT count(*) FROM employees WHERE full_name = :n"), {"n": marker}
@@ -168,8 +167,11 @@ async def test_scope_without_db_permission_passes_l2_but_fails_l3(login: Any) ->
     """Token claims employee:read_all, DB does not grant it: visible, yet forbidden."""
     caller = await login(("employee",), scopes=ALL_SCOPES)
     assert "list_employees" in await caller.tools()  # L2 trusts the token's scopes...
-    result = await caller.call("list_employees")
-    assert error_text(result).startswith("forbidden:")  # ...L3 checks DB AND token
+    page = await caller.ok("list_employees", limit=100)
+    # ...L3 narrows to SELF (DB grants only employee:read): nothing but the own row.
+    assert [item["id"] for item in page["items"]] == [str(caller.account.employee_id)]
+    other = await caller.call("get_audit_logs")  # no SELF fallback exists: forbidden
+    assert error_text(other).startswith("forbidden:")
 
 
 async def test_client_consent_hides_tools_even_from_admins(login: Any) -> None:
@@ -177,9 +179,16 @@ async def test_client_consent_hides_tools_even_from_admins(login: Any) -> None:
     assert await caller.tools() == {
         "whoami",
         "get_my_profile",
+        "get_employee",
         "get_my_leaves",
         "get_user_permissions",
     }
+    # Consent bounds record scope too: an admin limited to employee:read is SELF-scoped.
+    colleague = await login(("employee",))
+    other = await caller.call("get_employee", employee_id=str(colleague.account.employee_id))
+    assert error_text(other).startswith("not_found:")
+    own = await caller.ok("get_employee", employee_id=str(caller.account.employee_id))
+    assert "username" not in own and "has_user_account" not in own  # SelfView tier
 
 
 async def test_case_variant_tool_name_is_unknown(login: Any) -> None:
@@ -209,13 +218,13 @@ async def _attendance(engine: AsyncEngine, account: Account, days: int) -> None:
             )
 
 
-async def test_self_service_flow(login: Any, owner_engine: AsyncEngine) -> None:
+async def test_self_service_flow(login: Any, setup_engine: AsyncEngine) -> None:
     me = await login(("employee",))
     profile = await me.ok("get_my_profile")
     assert profile["id"] == str(me.account.employee_id)
     assert "email" not in profile and "user_id" not in profile
 
-    await _attendance(owner_engine, me.account, 5)
+    await _attendance(setup_engine, me.account, 5)
     report = await me.ok("get_my_attendance", start_date="2026-03-01", end_date="2026-03-31")
     assert report["employee_id"] == str(me.account.employee_id)
     assert len(report["records"]) == 5
@@ -289,26 +298,36 @@ async def test_hr_employee_lifecycle(login: Any, org_a: Org) -> None:
     fetched = await hr.ok("get_employee", employee_id=created["id"])
     assert fetched == created
 
+    lead = await hr.ok(
+        "create_employee",
+        full_name="Team Lead",
+        department_id=str(org_a.department_id),
+        designation="Lead",
+        joining_date="2026-01-01",
+    )
     updated = await hr.ok(
         "update_employee",
         employee_id=created["id"],
         designation="Senior Analyst",
-        manager_id=str(hr.account.employee_id),
+        manager_id=lead["id"],
     )
     assert updated["designation"] == "Senior Analyst"
-    # Making the manager report to the new hire would create a cycle.
-    cycle = await hr.call(
-        "update_employee", employee_id=str(hr.account.employee_id), manager_id=created["id"]
-    )
+    # Making the lead report to the new hire would create a cycle.
+    cycle = await hr.call("update_employee", employee_id=lead["id"], manager_id=created["id"])
     assert error_text(cycle).startswith("conflict:")
+    # Phase 7: nobody edits their own HR record through HR tooling.
+    own = await hr.call(
+        "update_employee", employee_id=str(hr.account.employee_id), designation="CEO"
+    )
+    assert error_text(own).startswith("forbidden:")
     empty = await hr.call("update_employee", employee_id=created["id"])
     assert error_text(empty).startswith("invalid_argument:")
 
 
 async def test_hr_listing_and_pagination_stay_in_tenant(
-    login: Any, owner_engine: AsyncEngine
+    login: Any, setup_engine: AsyncEngine
 ) -> None:
-    org = await create_org(owner_engine)
+    org = await create_org(setup_engine)
     hr = await login(("employee", "hr"), org=org)
     for _ in range(3):
         await login(("employee",), org=org)
@@ -357,9 +376,9 @@ async def test_hr_decides_leave_but_never_their_own(login: Any) -> None:
     assert own["id"] in {item["id"] for item in page["items"]}
 
 
-async def test_hr_reads_attendance_of_colleague(login: Any, owner_engine: AsyncEngine) -> None:
+async def test_hr_reads_attendance_of_colleague(login: Any, setup_engine: AsyncEngine) -> None:
     hr, employee = await login(("employee", "hr")), await login(("employee",))
-    await _attendance(owner_engine, employee.account, 3)
+    await _attendance(setup_engine, employee.account, 3)
     report = await hr.ok(
         "get_employee_attendance",
         employee_id=str(employee.account.employee_id),
@@ -373,11 +392,11 @@ async def test_hr_reads_attendance_of_colleague(login: Any, owner_engine: AsyncE
 
 
 async def test_admin_audit_query_is_tenant_scoped(
-    login: Any, owner_engine: AsyncEngine, org_b: Org
+    login: Any, setup_engine: AsyncEngine, org_b: Org
 ) -> None:
     admin = await login(("employee", "admin"))
     marker = f"test.{uuid.uuid4().hex[:8]}"
-    async with owner_engine.begin() as conn:
+    async with setup_engine.begin() as conn:
         for org in (admin.account.org_id, org_b.id):
             await conn.execute(
                 text("INSERT INTO audit_logs (org_id, action, outcome) VALUES (:o, :a, 'allowed')"),

@@ -1,8 +1,9 @@
-"""Attendance, leave, department and audit-query services.
+"""Attendance, leave, department and audit-query services with record-level
+authorization (Phase 7).
 
-Coarse permission checks via POLICY plus org filtering (Phase 6). Self-service
-operations take NO employee identifier: they act on the principal's own linked
-employee record. Phase 7 moves target-ID checks to record-level rules.
+Self-service operations take NO employee identifier: they act on the principal's
+own linked record. Every lookup uses the scope returned by the policy engine; a
+target outside it is reported as not_found and published as a denied decision.
 """
 
 from __future__ import annotations
@@ -19,19 +20,20 @@ from domain.dto.views import (
     AttendanceView,
     AuditLogView,
     DepartmentView,
-    EmployeeHRView,
+    EmployeeView,
     LeaveRequestView,
     Page,
 )
-from domain.errors import Conflict, Forbidden, InvalidArgument, NotFound
+from domain.errors import Conflict, InvalidArgument, NotFound
 from domain.pagination import decode_cursor, encode_cursor
-from domain.policies.permissions import Permission
+from domain.policies.engine import Action, Scope, TargetRef
 from domain.policies.registry import POLICY
 from domain.principal import Principal
 from domain.repositories import AnyRow
 from domain.repositories import employees as employee_repo
 from domain.repositories import hr_records as repo
 from domain.services.employee_service import EmployeeService
+from domain.services.scoped import not_in_scope
 
 MAX_ATTENDANCE_RANGE_DAYS = 92
 MAX_LEAVE_DAYS = 30
@@ -75,10 +77,17 @@ class AttendanceService:
     async def mine(
         self, session: AsyncSession, principal: Principal, *, start: date, end: date
     ) -> AttendanceReport:
-        POLICY.authorize(principal, Permission.ATTENDANCE_READ)
+        employee_id = _own_employee_id(principal)
+        target = TargetRef(kind="employee", id=employee_id, owner_user_id=principal.user_id)
+        grant = POLICY.authorize_action(principal, Action.READ_ATTENDANCE, target)
         _check_range(start, end)
         return await self._report(
-            session, principal.org_id, _own_employee_id(principal), start, end
+            session,
+            principal=principal,
+            scope=grant.scope,
+            employee_id=employee_id,
+            start=start,
+            end=end,
         )
 
     async def for_employee(
@@ -90,20 +99,43 @@ class AttendanceService:
         start: date,
         end: date,
     ) -> AttendanceReport:
-        POLICY.authorize(principal, Permission.ATTENDANCE_READ_ALL)
+        target = TargetRef(kind="employee", id=employee_id)
+        grant = POLICY.authorize_action(principal, Action.READ_ATTENDANCE, target)
         _check_range(start, end)
-        if not await employee_repo.employee_exists(
-            session, org_id=principal.org_id, employee_id=employee_id
-        ):
-            raise NotFound()
-        return await self._report(session, principal.org_id, employee_id, start, end)
+        # Resolve the target through the EMPLOYEE scope first: out of scope -> not_found
+        # (an empty report would otherwise reveal nothing, but also hide the denial).
+        employee_grant = POLICY.authorize_action(principal, Action.READ_EMPLOYEE, target)
+        visible = await employee_repo.employee_exists(
+            session, principal=principal, scope=employee_grant.scope, employee_id=employee_id
+        )
+        if not visible or (grant.scope is Scope.SELF and employee_id != principal.employee_id):
+            raise not_in_scope(principal, Action.READ_ATTENDANCE, target)
+        return await self._report(
+            session,
+            principal=principal,
+            scope=grant.scope,
+            employee_id=employee_id,
+            start=start,
+            end=end,
+        )
 
     @staticmethod
     async def _report(
-        session: AsyncSession, org_id: uuid.UUID, employee_id: uuid.UUID, start: date, end: date
+        session: AsyncSession,
+        *,
+        principal: Principal,
+        scope: Scope,
+        employee_id: uuid.UUID,
+        start: date,
+        end: date,
     ) -> AttendanceReport:
         rows = await repo.attendance(
-            session, org_id=org_id, employee_id=employee_id, start=start, end=end
+            session,
+            principal=principal,
+            scope=scope,
+            employee_id=employee_id,
+            start=start,
+            end=end,
         )
         return AttendanceReport(
             employee_id=employee_id,
@@ -128,14 +160,17 @@ class LeaveService:
     async def mine(
         self, session: AsyncSession, principal: Principal, *, status: str | None
     ) -> list[LeaveRequestView]:
-        POLICY.authorize(principal, Permission.LEAVE_READ)
-        rows = await repo.leaves_for_employee(
+        employee_id = _own_employee_id(principal)
+        grant = POLICY.authorize_action(principal, Action.READ_LEAVE)
+        rows = await repo.leave_page(
             session,
-            org_id=principal.org_id,
-            employee_id=_own_employee_id(principal),
+            principal=principal,
+            scope=grant.scope,
+            limit=200,
             status=status,
+            employee_id=employee_id,
         )
-        return [_leave_view(r) for r in rows]
+        return [_leave_view(r) for r in rows[:200]]
 
     async def submit(
         self,
@@ -148,7 +183,7 @@ class LeaveService:
         reason: str | None,
         today: date | None = None,
     ) -> LeaveRequestView:
-        POLICY.authorize(principal, Permission.LEAVE_CREATE)
+        grant = POLICY.authorize_action(principal, Action.SUBMIT_LEAVE)  # always SELF
         employee_id = _own_employee_id(principal)  # never from arguments
         today = today or datetime.now(UTC).date()
         if end < start:
@@ -164,13 +199,19 @@ class LeaveService:
         if kind is None:
             raise InvalidArgument("Unknown leave type.")
         if await repo.overlapping_leave_exists(
-            session, org_id=principal.org_id, employee_id=employee_id, start=start, end=end
+            session,
+            principal=principal,
+            scope=grant.scope,
+            employee_id=employee_id,
+            start=start,
+            end=end,
         ):
             raise Conflict("You already have a pending or approved request for those dates.")
         if kind.is_paid:
             used = await repo.days_used(
                 session,
-                org_id=principal.org_id,
+                principal=principal,
+                scope=grant.scope,
                 employee_id=employee_id,
                 leave_type_id=kind.id,
                 year=start.year,
@@ -180,14 +221,17 @@ class LeaveService:
                 raise Conflict(f"Not enough {leave_type} leave left ({remaining} days remaining).")
         request_id = await repo.insert_leave(
             session,
-            org_id=principal.org_id,
+            principal=principal,
+            scope=grant.scope,
             employee_id=employee_id,
             leave_type_id=kind.id,
             start_date=start,
             end_date=end,
             reason=reason,
         )
-        row = await repo.get_leave(session, org_id=principal.org_id, request_id=request_id)
+        row = await repo.get_leave(
+            session, principal=principal, scope=grant.scope, request_id=request_id
+        )
         assert row is not None
         return _leave_view(row)
 
@@ -201,7 +245,7 @@ class LeaveService:
         status: str | None = None,
         employee_id: uuid.UUID | None = None,
     ) -> Page[LeaveRequestView]:
-        POLICY.authorize(principal, Permission.LEAVE_READ_ALL)
+        grant = POLICY.authorize_action(principal, Action.READ_LEAVE)
         raw = decode_cursor(cursor, size=2)
         before = None
         if raw:
@@ -211,7 +255,8 @@ class LeaveService:
                 raise InvalidArgument("Invalid cursor.") from exc
         rows = await repo.leave_page(
             session,
-            org_id=principal.org_id,
+            principal=principal,
+            scope=grant.scope,
             limit=limit,
             status=status,
             employee_id=employee_id,
@@ -233,26 +278,33 @@ class LeaveService:
         approve: bool,
         note: str | None,
     ) -> LeaveRequestView:
-        POLICY.authorize(principal, Permission.LEAVE_APPROVE)
+        target = TargetRef(kind="leave_request", id=request_id)
+        grant = POLICY.authorize_action(principal, Action.DECIDE_LEAVE, target)
         row = await repo.get_leave(
-            session, org_id=principal.org_id, request_id=request_id, for_update=True
+            session, principal=principal, scope=grant.scope, request_id=request_id, for_update=True
         )
         if row is None:
-            raise NotFound()
-        if row.requester_user_id is not None and row.requester_user_id == principal.user_id:
-            raise Forbidden("You cannot decide your own leave request.", reason="self_approval")
+            raise not_in_scope(principal, Action.DECIDE_LEAVE, target)
+        # Owner-based constraint once the requester is known: no self-approval.
+        POLICY.authorize_action(
+            principal,
+            Action.DECIDE_LEAVE,
+            TargetRef(kind="leave_request", id=request_id, owner_user_id=row.requester_user_id),
+        )
         if str(row.status) != LeaveStatus.PENDING.value:
             raise Conflict(f"Only pending requests can be decided (this one is {row.status}).")
         await repo.decide_leave(
             session,
-            org_id=principal.org_id,
+            principal=principal,
+            scope=grant.scope,
             request_id=request_id,
             status=(LeaveStatus.APPROVED if approve else LeaveStatus.REJECTED).value,
-            decided_by=principal.user_id,
             decided_at=utc_now(),
             note=note,
         )
-        updated = await repo.get_leave(session, org_id=principal.org_id, request_id=request_id)
+        updated = await repo.get_leave(
+            session, principal=principal, scope=grant.scope, request_id=request_id
+        )
         assert updated is not None
         return _leave_view(updated)
 
@@ -262,8 +314,10 @@ class LeaveService:
 
 class DepartmentService:
     async def list(self, session: AsyncSession, principal: Principal) -> list[DepartmentView]:
-        POLICY.authorize(principal, Permission.DEPARTMENT_READ)
-        rows = await repo.departments_with_headcount(session, org_id=principal.org_id)
+        grant = POLICY.authorize_action(principal, Action.READ_DEPARTMENT)
+        rows = await repo.departments_with_headcount(
+            session, principal=principal, scope=grant.scope
+        )
         return [
             DepartmentView(
                 id=r.id,
@@ -282,12 +336,13 @@ class DepartmentService:
         *,
         limit: int,
         cursor: str | None,
-    ) -> Page[EmployeeHRView]:
-        POLICY.authorize(principal, Permission.DEPARTMENT_READ, Permission.EMPLOYEE_READ_ALL)
+    ) -> Page[EmployeeView]:
+        target = TargetRef(kind="department", id=department_id)
+        dept_grant = POLICY.authorize_action(principal, Action.READ_DEPARTMENT, target)
         if not await employee_repo.department_exists(
-            session, org_id=principal.org_id, department_id=department_id
+            session, principal=principal, scope=dept_grant.scope, department_id=department_id
         ):
-            raise NotFound()
+            raise not_in_scope(principal, Action.READ_DEPARTMENT, target)
         return await EmployeeService().list(
             session, principal, limit=limit, cursor=cursor, department_id=department_id
         )
@@ -310,7 +365,7 @@ class AuditQueryService:
         action: str | None = None,
         outcome: str | None = None,
     ) -> Page[AuditLogView]:
-        POLICY.authorize(principal, Permission.AUDIT_READ)
+        grant = POLICY.authorize_action(principal, Action.READ_AUDIT)
         until = until or utc_now()
         since = since or until - timedelta(days=1)
         if since.tzinfo is None or until.tzinfo is None:
@@ -327,7 +382,8 @@ class AuditQueryService:
             before_id = int(raw[0])
         rows = await repo.audit_page(
             session,
-            org_id=principal.org_id,
+            principal=principal,
+            scope=grant.scope,
             since=since,
             until=until,
             limit=limit,

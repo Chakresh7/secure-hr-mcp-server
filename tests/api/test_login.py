@@ -20,7 +20,7 @@ LOGIN = "/api/v1/auth/login"
 
 
 async def test_valid_login_issues_verifiable_tokens(
-    client: httpx.AsyncClient, make_account: AccountFactory, owner_engine: AsyncEngine
+    client: httpx.AsyncClient, make_account: AccountFactory, setup_engine: AsyncEngine
 ) -> None:
     account = await make_account()
     response = await client.post(
@@ -44,7 +44,7 @@ async def test_valid_login_issues_verifiable_tokens(
     assert jwt.get_unverified_header(body["access_token"])["typ"] == "at+jwt"
 
     # Only the hash of the refresh token is stored, bound to user/org/audience.
-    async with owner_engine.connect() as conn:
+    async with setup_engine.connect() as conn:
         row = (
             await conn.execute(
                 text(
@@ -69,7 +69,7 @@ async def test_login_by_email_case_insensitive(
 
 @pytest.mark.parametrize("case", ["wrong_password", "unknown_user", "disabled_user"])
 async def test_invalid_credentials_are_indistinguishable(
-    client: httpx.AsyncClient, make_account: AccountFactory, owner_engine: AsyncEngine, case: str
+    client: httpx.AsyncClient, make_account: AccountFactory, setup_engine: AsyncEngine, case: str
 ) -> None:
     account = await make_account()
     username, password = account.username, account.password
@@ -78,7 +78,7 @@ async def test_invalid_credentials_are_indistinguishable(
     elif case == "unknown_user":
         username = "no.such.user.anywhere"
     else:
-        await set_active(owner_engine, account.user_id, False)
+        await set_active(setup_engine, account.user_id, False)
 
     response = await client.post(LOGIN, json={"username": username, "password": password})
     assert response.status_code == 401
@@ -132,11 +132,11 @@ async def test_me_returns_identity_roles_and_db_permissions(
 
 
 async def test_disabled_user_existing_token_rejected(
-    client: httpx.AsyncClient, make_account: AccountFactory, owner_engine: AsyncEngine
+    client: httpx.AsyncClient, make_account: AccountFactory, setup_engine: AsyncEngine
 ) -> None:
     account = await make_account()
     tokens = await login(client, account)
-    await set_active(owner_engine, account.user_id, False)
+    await set_active(setup_engine, account.user_id, False)
     response = await client.get("/api/v1/auth/me", headers=bearer(tokens["access_token"]))
     assert response.status_code == 401
     assert response.headers["www-authenticate"].startswith("Bearer")

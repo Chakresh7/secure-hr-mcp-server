@@ -1,8 +1,9 @@
-"""Employee records. Coarse permission checks via POLICY + org filtering (Phase 6).
+"""Employee records with record-level authorization (Phase 7).
 
-Phase 7 replaces the coarse checks for target-ID operations with record-level
-rules (self vs org scope). Until then, every operation on ANOTHER employee's
-record requires the corresponding org-wide permission.
+Every lookup uses the scope returned by the policy engine (SELF or ORG), and the
+repository turns it into SQL. Writes are authorized twice: before the lookup
+(permission, ORG scope) and after the target row is locked within that scope
+(owner-based constraints such as "not yourself").
 """
 
 from __future__ import annotations
@@ -17,16 +18,25 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from core.security import utc_now
 from database.models import EmploymentStatus, User
-from domain.dto.views import EmployeeHRView, EmployeeSelfView, Page
-from domain.errors import Conflict, Forbidden, InvalidArgument, NotFound
+from domain.dto.views import (
+    EmployeeAdminView,
+    EmployeeHRView,
+    EmployeeSelfView,
+    EmployeeView,
+    Page,
+)
+from domain.errors import Conflict, InvalidArgument, NotFound
 from domain.pagination import decode_cursor, encode_cursor
+from domain.policies.engine import Action, Grant, Scope, TargetRef
 from domain.policies.permissions import Permission
 from domain.policies.registry import POLICY
 from domain.principal import Principal
 from domain.repositories import AnyRow
 from domain.repositories import employees as repo
 from domain.repositories import tokens as token_repo
+from domain.repositories.scoping import apply_scope
 from domain.services.rbac_service import ensure_admin_remains
+from domain.services.scoped import not_in_scope
 
 #: Fields HR may change through update_employee. Never id, org_id, user_id,
 #: employee_code or employment_status (deactivation has its own operation).
@@ -62,22 +72,42 @@ def to_hr_view(row: AnyRow) -> EmployeeHRView:
     )
 
 
+def to_admin_view(row: AnyRow) -> EmployeeAdminView:
+    return EmployeeAdminView(
+        **to_hr_view(row).model_dump(),
+        username=row.username,
+        account_active=row.account_active,
+    )
+
+
+def view_for(principal: Principal, scope: Scope, row: AnyRow) -> EmployeeView:
+    """View tier (L6): least data that the caller's scope and permissions justify."""
+    if scope is Scope.SELF:
+        return to_self_view(row)
+    if principal.has(Permission.USER_MANAGE):
+        return to_admin_view(row)
+    return to_hr_view(row)
+
+
 class EmployeeService:
     async def my_profile(self, session: AsyncSession, principal: Principal) -> EmployeeSelfView:
-        POLICY.authorize(principal, Permission.EMPLOYEE_READ)
-        row = await repo.get_by_user(session, org_id=principal.org_id, user_id=principal.user_id)
+        grant = POLICY.authorize_action(principal, Action.READ_EMPLOYEE)
+        row = await repo.get_own(session, principal=principal, scope=grant.scope)
         if row is None:
             raise NotFound("Your account is not linked to an employee record.")
         return to_self_view(row)
 
     async def get(
         self, session: AsyncSession, principal: Principal, employee_id: uuid.UUID
-    ) -> EmployeeHRView:
-        POLICY.authorize(principal, Permission.EMPLOYEE_READ_ALL)
-        row = await repo.get(session, org_id=principal.org_id, employee_id=employee_id)
+    ) -> EmployeeView:
+        target = TargetRef(kind="employee", id=employee_id)
+        grant = POLICY.authorize_action(principal, Action.READ_EMPLOYEE, target)
+        row = await repo.get(
+            session, principal=principal, scope=grant.scope, employee_id=employee_id
+        )
         if row is None:
-            raise NotFound()
-        return to_hr_view(row)
+            raise not_in_scope(principal, Action.READ_EMPLOYEE, target)
+        return view_for(principal, grant.scope, row)
 
     async def list(
         self,
@@ -89,24 +119,18 @@ class EmployeeService:
         department_id: uuid.UUID | None = None,
         status: str | None = None,
         search: str | None = None,
-    ) -> Page[EmployeeHRView]:
-        POLICY.authorize(principal, Permission.EMPLOYEE_READ_ALL)
-        after_raw = decode_cursor(cursor, size=2)
-        after = (after_raw[0], _uuid(after_raw[1])) if after_raw else None
-        rows = await repo.list_page(
+    ) -> Page[EmployeeView]:
+        grant = POLICY.authorize_action(principal, Action.READ_EMPLOYEE)
+        return await self._page(
             session,
-            org_id=principal.org_id,
+            principal,
+            grant,
             limit=limit,
-            after=after,
+            cursor=cursor,
             department_id=department_id,
             status=status,
             search=search,
         )
-        items = [to_hr_view(r) for r in rows[:limit]]
-        next_cursor = (
-            encode_cursor([items[-1].full_name, str(items[-1].id)]) if len(rows) > limit else None
-        )
-        return Page[EmployeeHRView](items=items, next_cursor=next_cursor)
 
     async def create(
         self,
@@ -119,27 +143,28 @@ class EmployeeService:
         joining_date: date,
         manager_id: uuid.UUID | None = None,
         employment_status: str = EmploymentStatus.PROBATION.value,
-    ) -> EmployeeHRView:
+    ) -> EmployeeView:
         """Create an employee record in the caller's organization.
 
         Deliberately no user_id/role inputs: HR can never link an existing account
         or grant roles through this operation (privilege-escalation guard).
         """
-        POLICY.authorize(principal, Permission.EMPLOYEE_CREATE)
+        grant = POLICY.authorize_action(principal, Action.CREATE_EMPLOYEE)
         if employment_status not in (
             EmploymentStatus.ACTIVE.value,
             EmploymentStatus.PROBATION.value,
         ):
             raise InvalidArgument("New employees must be active or on probation.")
-        await self._check_department(session, principal, department_id)
+        await self._check_department(session, principal, grant, department_id)
         if manager_id is not None and not await repo.employee_exists(
-            session, org_id=principal.org_id, employee_id=manager_id
+            session, principal=principal, scope=grant.scope, employee_id=manager_id
         ):
             raise InvalidArgument("Unknown manager.")
-        code = await self._new_code(session, principal.org_id)
+        code = await self._new_code(session, principal, grant)
         employee_id = await repo.insert_employee(
             session,
-            org_id=principal.org_id,
+            principal=principal,
+            scope=grant.scope,
             employee_code=code,
             full_name=full_name,
             department_id=department_id,
@@ -148,7 +173,7 @@ class EmployeeService:
             joining_date=joining_date,
             employment_status=employment_status,
         )
-        return await self._hr_view(session, principal, employee_id)
+        return await self._view(session, principal, grant, employee_id)
 
     async def update(
         self,
@@ -156,97 +181,155 @@ class EmployeeService:
         principal: Principal,
         employee_id: uuid.UUID,
         changes: dict[str, Any],
-    ) -> EmployeeHRView:
-        POLICY.authorize(principal, Permission.EMPLOYEE_UPDATE)
+    ) -> EmployeeView:
+        target = TargetRef(kind="employee", id=employee_id)
+        grant = POLICY.authorize_action(principal, Action.UPDATE_EMPLOYEE, target)
         values = {k: v for k, v in changes.items() if v is not None}
         if not values:
             raise InvalidArgument("Provide at least one field to update.")
         if not values.keys() <= UPDATABLE_FIELDS:
             raise InvalidArgument("One or more fields cannot be updated.")
         current = await repo.get(
-            session, org_id=principal.org_id, employee_id=employee_id, for_update=True
+            session,
+            principal=principal,
+            scope=grant.scope,
+            employee_id=employee_id,
+            for_update=True,
         )
         if current is None:
-            raise NotFound()
+            raise not_in_scope(principal, Action.UPDATE_EMPLOYEE, target)
+        # Owner-based constraints, now that the locked row is known (no self-edit).
+        POLICY.authorize_action(
+            principal,
+            Action.UPDATE_EMPLOYEE,
+            TargetRef(kind="employee", id=employee_id, owner_user_id=current.user_id),
+        )
         if "department_id" in values:
-            await self._check_department(session, principal, values["department_id"])
+            await self._check_department(session, principal, grant, values["department_id"])
         if "manager_id" in values:
             manager_id = values["manager_id"]
             if manager_id == employee_id:
                 raise Conflict("An employee cannot be their own manager.")
             if not await repo.employee_exists(
-                session, org_id=principal.org_id, employee_id=manager_id
+                session, principal=principal, scope=grant.scope, employee_id=manager_id
             ):
                 raise InvalidArgument("Unknown manager.")
             if await repo.reports_to(
-                session, org_id=principal.org_id, manager_id=manager_id, employee_id=employee_id
+                session,
+                principal=principal,
+                scope=grant.scope,
+                manager_id=manager_id,
+                employee_id=employee_id,
             ):
                 raise Conflict("That change would create a management cycle.")
         await repo.update_employee(
-            session, org_id=principal.org_id, employee_id=employee_id, values=values
+            session, principal=principal, scope=grant.scope, employee_id=employee_id, values=values
         )
-        return await self._hr_view(session, principal, employee_id)
+        return await self._view(session, principal, grant, employee_id)
 
     async def deactivate(
         self, session: AsyncSession, principal: Principal, employee_id: uuid.UUID
-    ) -> EmployeeHRView:
+    ) -> EmployeeView:
         """Soft-delete: inactive record, disabled account, all tokens invalid (R-01)."""
-        POLICY.authorize(principal, Permission.EMPLOYEE_DELETE)
+        target = TargetRef(kind="employee", id=employee_id)
+        grant = POLICY.authorize_action(principal, Action.DEACTIVATE_EMPLOYEE, target)
         current = await repo.get(
-            session, org_id=principal.org_id, employee_id=employee_id, for_update=True
+            session,
+            principal=principal,
+            scope=grant.scope,
+            employee_id=employee_id,
+            for_update=True,
         )
         if current is None:
-            raise NotFound()
-        if current.user_id is not None and current.user_id == principal.user_id:
-            raise Forbidden("You cannot deactivate your own employee record.", reason="self_target")
+            raise not_in_scope(principal, Action.DEACTIVATE_EMPLOYEE, target)
+        POLICY.authorize_action(
+            principal,
+            Action.DEACTIVATE_EMPLOYEE,
+            TargetRef(kind="employee", id=employee_id, owner_user_id=current.user_id),
+        )
         if str(current.employment_status) == EmploymentStatus.INACTIVE.value:
             raise Conflict("The employee is already inactive.")
         if current.user_id is not None:
-            await ensure_admin_remains(session, org_id=principal.org_id, removing=current.user_id)
+            await ensure_admin_remains(session, principal=principal, removing=current.user_id)
         await repo.update_employee(
             session,
-            org_id=principal.org_id,
+            principal=principal,
+            scope=grant.scope,
             employee_id=employee_id,
             values={"employment_status": EmploymentStatus.INACTIVE.value},
         )
         if current.user_id is not None:
-            await _disable_account(session, principal.org_id, current.user_id)
-        return await self._hr_view(session, principal, employee_id)
+            await _disable_account(session, principal, grant.scope, current.user_id)
+        return await self._view(session, principal, grant, employee_id)
 
-    # --- helpers ---------------------------------------------------------------------
+    # --- shared ---------------------------------------------------------------------
 
-    async def _hr_view(
-        self, session: AsyncSession, principal: Principal, employee_id: uuid.UUID
-    ) -> EmployeeHRView:
-        row = await repo.get(session, org_id=principal.org_id, employee_id=employee_id)
+    async def _page(
+        self,
+        session: AsyncSession,
+        principal: Principal,
+        grant: Grant,
+        *,
+        limit: int,
+        cursor: str | None,
+        department_id: uuid.UUID | None = None,
+        status: str | None = None,
+        search: str | None = None,
+    ) -> Page[EmployeeView]:
+        after_raw = decode_cursor(cursor, size=2)
+        after = (after_raw[0], _uuid(after_raw[1])) if after_raw else None
+        rows = await repo.list_page(
+            session,
+            principal=principal,
+            scope=grant.scope,
+            limit=limit,
+            after=after,
+            department_id=department_id,
+            status=status,
+            search=search,
+        )
+        items = [view_for(principal, grant.scope, r) for r in rows[:limit]]
+        next_cursor = None
+        if len(rows) > limit:
+            last = rows[limit - 1]
+            next_cursor = encode_cursor([last.full_name, str(last.id)])
+        return Page[EmployeeView](items=items, next_cursor=next_cursor)
+
+    async def _view(
+        self, session: AsyncSession, principal: Principal, grant: Grant, employee_id: uuid.UUID
+    ) -> EmployeeView:
+        row = await repo.get(
+            session, principal=principal, scope=grant.scope, employee_id=employee_id
+        )
         if row is None:
             raise NotFound()
-        return to_hr_view(row)
+        return view_for(principal, grant.scope, row)
 
     @staticmethod
     async def _check_department(
-        session: AsyncSession, principal: Principal, department_id: uuid.UUID
+        session: AsyncSession, principal: Principal, grant: Grant, department_id: uuid.UUID
     ) -> None:
         if not await repo.department_exists(
-            session, org_id=principal.org_id, department_id=department_id
+            session, principal=principal, scope=grant.scope, department_id=department_id
         ):
             raise InvalidArgument("Unknown department.")
 
     @staticmethod
-    async def _new_code(session: AsyncSession, org_id: uuid.UUID) -> str:
+    async def _new_code(session: AsyncSession, principal: Principal, grant: Grant) -> str:
         for _ in range(5):
             code = f"EMP-{secrets.token_hex(4).upper()}"
-            if not await repo.code_exists(session, org_id=org_id, code=code):
+            if not await repo.code_exists(
+                session, principal=principal, scope=grant.scope, code=code
+            ):
                 return code
         raise Conflict("Could not allocate an employee code. Try again.")
 
 
-async def _disable_account(session: AsyncSession, org_id: uuid.UUID, user_id: uuid.UUID) -> None:
-    await session.execute(
-        update(User)
-        .where(User.id == user_id, User.org_id == org_id)
-        .values(is_active=False, token_version=User.token_version + 1)
-    )
+async def _disable_account(
+    session: AsyncSession, principal: Principal, scope: Scope, user_id: uuid.UUID
+) -> None:
+    stmt = apply_scope(update(User), User, principal, scope).where(User.id == user_id)
+    await session.execute(stmt.values(is_active=False, token_version=User.token_version + 1))
     await token_repo.revoke_all_for_user(session, user_id, utc_now())
 
 

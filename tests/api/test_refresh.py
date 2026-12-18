@@ -102,11 +102,11 @@ async def _insert_token(
 
 
 async def test_mcp_refresh_token_rejected_by_api_refresh(
-    client: httpx.AsyncClient, make_account: AccountFactory, owner_engine: AsyncEngine
+    client: httpx.AsyncClient, make_account: AccountFactory, setup_engine: AsyncEngine
 ) -> None:
     account = await make_account()
     token = await _insert_token(
-        owner_engine,
+        setup_engine,
         account.user_id,
         account.org_id,
         audience="http://127.0.0.1:8001/mcp",
@@ -117,11 +117,11 @@ async def test_mcp_refresh_token_rejected_by_api_refresh(
 
 
 async def test_expired_refresh_token_rejected(
-    client: httpx.AsyncClient, make_account: AccountFactory, owner_engine: AsyncEngine
+    client: httpx.AsyncClient, make_account: AccountFactory, setup_engine: AsyncEngine
 ) -> None:
     account = await make_account()
     past = datetime.now(UTC) - timedelta(days=2)
-    async with owner_engine.begin() as conn:
+    async with setup_engine.begin() as conn:
         # created_at must precede expires_at (CHECK constraint): backdate both.
         token = new_refresh_token()
         await conn.execute(
@@ -139,13 +139,13 @@ async def test_expired_refresh_token_rejected(
 
 
 async def test_disabled_user_cannot_refresh_and_family_is_revoked(
-    client: httpx.AsyncClient, make_account: AccountFactory, owner_engine: AsyncEngine
+    client: httpx.AsyncClient, make_account: AccountFactory, setup_engine: AsyncEngine
 ) -> None:
     account = await make_account()
     tokens = await login(client, account)
-    await set_active(owner_engine, account.user_id, False)
+    await set_active(setup_engine, account.user_id, False)
     assert (await _refresh(client, tokens["refresh_token"])).status_code == 401
-    async with owner_engine.connect() as conn:
+    async with setup_engine.connect() as conn:
         live = (
             await conn.execute(
                 text(

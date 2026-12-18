@@ -52,20 +52,24 @@ def api_settings(pg_server: PgServer, signing_key: ec.EllipticCurvePrivateKey) -
 
 
 @pytest.fixture(scope="session")
-async def owner_engine(pg_server: PgServer) -> AsyncIterator[AsyncEngine]:
-    engine = create_async_engine(pg_server.owner_url(MAIN_DB), poolclass=NullPool)
+async def setup_engine(pg_server: PgServer) -> AsyncIterator[AsyncEngine]:
+    """Privileged engine for test SETUP and INSPECTION only (superuser: bypasses RLS).
+
+    Under FORCE ROW LEVEL SECURITY even the schema owner sees nothing without a
+    tenant context, by design. Application code never uses this role."""
+    engine = create_async_engine(pg_server.superuser_url(MAIN_DB), poolclass=NullPool)
     yield engine
     await engine.dispose()
 
 
 @pytest.fixture(scope="session")
-async def org_a(owner_engine: AsyncEngine) -> Org:
-    return await create_org(owner_engine)
+async def org_a(setup_engine: AsyncEngine) -> Org:
+    return await create_org(setup_engine)
 
 
 @pytest.fixture(scope="session")
-async def org_b(owner_engine: AsyncEngine) -> Org:
-    return await create_org(owner_engine)
+async def org_b(setup_engine: AsyncEngine) -> Org:
+    return await create_org(setup_engine)
 
 
 @pytest.fixture
@@ -87,9 +91,9 @@ AccountFactory = Callable[..., Awaitable[Account]]
 
 
 @pytest.fixture
-def make_account(owner_engine: AsyncEngine, org_a: Org) -> AccountFactory:
+def make_account(setup_engine: AsyncEngine, org_a: Org) -> AccountFactory:
     async def factory(*, org: Org | None = None, **kwargs: Any) -> Account:
-        return await create_account(owner_engine, org or org_a, **kwargs)
+        return await create_account(setup_engine, org or org_a, **kwargs)
 
     return factory
 

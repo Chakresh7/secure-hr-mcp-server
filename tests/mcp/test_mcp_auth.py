@@ -18,9 +18,9 @@ from sqlalchemy.ext.asyncio import AsyncEngine
 
 from domain.policies.permissions import ROLE_MATRIX, Permission, RoleName
 from mcp_client.rpc import RawMcp
-from tests.mcp.conftest import Stack
 from tests.support.accounts import set_active
 from tests.support.app_fixtures import AccountFactory
+from tests.support.live_stack import Stack
 
 pytestmark = [pytest.mark.integration, pytest.mark.security]
 
@@ -160,15 +160,15 @@ async def test_real_api_login_token_is_rejected_by_mcp(
 
 
 async def test_disabled_user_and_inactive_client(
-    rpc: RawMcp, stack: Stack, make_account: AccountFactory, owner_engine: AsyncEngine
+    rpc: RawMcp, stack: Stack, make_account: AccountFactory, setup_engine: AsyncEngine
 ) -> None:
     disabled = await make_account()
-    await set_active(owner_engine, disabled.user_id, False)
+    await set_active(setup_engine, disabled.user_id, False)
     assert (await rpc.initialize(stack.mint(disabled, scopes=("employee:read",)))).status == 401
 
     account = await make_account()
     client_id = f"tmp-client-{uuid.uuid4().hex[:8]}"
-    async with owner_engine.begin() as conn:
+    async with setup_engine.begin() as conn:
         await conn.execute(
             text(
                 "INSERT INTO oauth_clients (client_id, name, redirect_uris, allowed_scopes, "
@@ -182,14 +182,14 @@ async def test_disabled_user_and_inactive_client(
 
 
 async def test_revocation_takes_effect_mid_session(
-    rpc: RawMcp, stack: Stack, make_account: AccountFactory, owner_engine: AsyncEngine
+    rpc: RawMcp, stack: Stack, make_account: AccountFactory, setup_engine: AsyncEngine
 ) -> None:
     """R-01 on MCP: logout-all / role change / disable invalidate the SAME token."""
     account = await make_account()
     token = stack.mint(account, scopes=("employee:read",))
     await _whoami(rpc, token)
 
-    async with owner_engine.begin() as conn:  # what logout-all or a role change does
+    async with setup_engine.begin() as conn:  # what logout-all or a role change does
         await conn.execute(
             text("UPDATE users SET token_version = token_version + 1 WHERE id = :u"),
             {"u": account.user_id},

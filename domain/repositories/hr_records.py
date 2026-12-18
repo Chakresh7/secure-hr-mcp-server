@@ -1,5 +1,5 @@
-"""Attendance, leave, department and audit queries. Every statement is filtered
-by org_id (ADR-14). Phase 7 adds mandatory record scopes."""
+"""Attendance, leave, department and audit queries. Every tenant-table function
+takes a mandatory record ``scope`` and filters only through ``apply_scope``."""
 
 from __future__ import annotations
 
@@ -19,7 +19,10 @@ from database.models import (
     LeaveStatus,
     LeaveType,
 )
+from domain.policies.engine import Scope
+from domain.principal import Principal
 from domain.repositories import AnyRow
+from domain.repositories.scoping import apply_scope, require_org
 
 # --- attendance ------------------------------------------------------------------------
 
@@ -27,26 +30,27 @@ from domain.repositories import AnyRow
 async def attendance(
     session: AsyncSession,
     *,
-    org_id: uuid.UUID,
+    principal: Principal,
+    scope: Scope,
     employee_id: uuid.UUID,
     start: date,
     end: date,
 ) -> list[AnyRow]:
-    stmt = (
+    stmt = apply_scope(
         select(
             AttendanceRecord.work_date,
             AttendanceRecord.status,
             AttendanceRecord.check_in,
             AttendanceRecord.check_out,
-        )
-        .where(
-            AttendanceRecord.org_id == org_id,
-            AttendanceRecord.employee_id == employee_id,
-            AttendanceRecord.work_date.between(start, end),
-        )
-        .order_by(AttendanceRecord.work_date)
+        ),
+        AttendanceRecord,
+        principal,
+        scope,
+    ).where(
+        AttendanceRecord.employee_id == employee_id,
+        AttendanceRecord.work_date.between(start, end),
     )
-    return list((await session.execute(stmt)).all())
+    return list((await session.execute(stmt.order_by(AttendanceRecord.work_date))).all())
 
 
 # --- leave -------------------------------------------------------------------------------
@@ -76,33 +80,17 @@ _LEAVE_COLUMNS = (
 ACTIVE_LEAVE = (LeaveStatus.PENDING.value, LeaveStatus.APPROVED.value)
 
 
-async def leaves_for_employee(
-    session: AsyncSession,
-    *,
-    org_id: uuid.UUID,
-    employee_id: uuid.UUID,
-    status: str | None,
-    limit: int = 200,
-) -> list[AnyRow]:
-    stmt = _LEAVE_COLUMNS.where(
-        LeaveRequest.org_id == org_id, LeaveRequest.employee_id == employee_id
-    )
-    if status is not None:
-        stmt = stmt.where(LeaveRequest.status == status)
-    stmt = stmt.order_by(LeaveRequest.start_date.desc(), LeaveRequest.id).limit(limit)
-    return list((await session.execute(stmt)).all())
-
-
 async def leave_page(
     session: AsyncSession,
     *,
-    org_id: uuid.UUID,
+    principal: Principal,
+    scope: Scope,
     limit: int,
     status: str | None = None,
     employee_id: uuid.UUID | None = None,
     before: tuple[datetime, uuid.UUID] | None = None,
 ) -> list[AnyRow]:
-    stmt = _LEAVE_COLUMNS.where(LeaveRequest.org_id == org_id)
+    stmt = apply_scope(_LEAVE_COLUMNS, LeaveRequest, principal, scope)
     if status is not None:
         stmt = stmt.where(LeaveRequest.status == status)
     if employee_id is not None:
@@ -114,24 +102,37 @@ async def leave_page(
 
 
 async def get_leave(
-    session: AsyncSession, *, org_id: uuid.UUID, request_id: uuid.UUID, for_update: bool = False
+    session: AsyncSession,
+    *,
+    principal: Principal,
+    scope: Scope,
+    request_id: uuid.UUID,
+    for_update: bool = False,
 ) -> AnyRow | None:
-    stmt = _LEAVE_COLUMNS.where(LeaveRequest.org_id == org_id, LeaveRequest.id == request_id)
+    stmt = apply_scope(_LEAVE_COLUMNS, LeaveRequest, principal, scope).where(
+        LeaveRequest.id == request_id
+    )
     if for_update:
         stmt = stmt.with_for_update(of=LeaveRequest)
     return (await session.execute(stmt)).one_or_none()
 
 
 async def leave_type(session: AsyncSession, code: str) -> AnyRow | None:
+    """Global reference data (not tenant-scoped)."""
     stmt = select(LeaveType.id, LeaveType.code, LeaveType.annual_quota_days, LeaveType.is_paid)
     return (await session.execute(stmt.where(LeaveType.code == code))).one_or_none()
 
 
 async def overlapping_leave_exists(
-    session: AsyncSession, *, org_id: uuid.UUID, employee_id: uuid.UUID, start: date, end: date
+    session: AsyncSession,
+    *,
+    principal: Principal,
+    scope: Scope,
+    employee_id: uuid.UUID,
+    start: date,
+    end: date,
 ) -> bool:
-    stmt = select(func.count()).where(
-        LeaveRequest.org_id == org_id,
+    stmt = apply_scope(select(func.count()), LeaveRequest, principal, scope).where(
         LeaveRequest.employee_id == employee_id,
         LeaveRequest.status.in_(ACTIVE_LEAVE),
         LeaveRequest.start_date <= end,
@@ -143,14 +144,16 @@ async def overlapping_leave_exists(
 async def days_used(
     session: AsyncSession,
     *,
-    org_id: uuid.UUID,
+    principal: Principal,
+    scope: Scope,
     employee_id: uuid.UUID,
     leave_type_id: int,
     year: int,
 ) -> int:
     days = LeaveRequest.end_date - LeaveRequest.start_date + 1
-    stmt = select(func.coalesce(func.sum(days), 0)).where(
-        LeaveRequest.org_id == org_id,
+    stmt = apply_scope(
+        select(func.coalesce(func.sum(days), 0)), LeaveRequest, principal, scope
+    ).where(
         LeaveRequest.employee_id == employee_id,
         LeaveRequest.leave_type_id == leave_type_id,
         LeaveRequest.status.in_(ACTIVE_LEAVE),
@@ -159,10 +162,22 @@ async def days_used(
     return int(await session.scalar(stmt) or 0)
 
 
-async def insert_leave(session: AsyncSession, *, org_id: uuid.UUID, **values: Any) -> uuid.UUID:
+async def insert_leave(
+    session: AsyncSession,
+    *,
+    principal: Principal,
+    scope: Scope,
+    employee_id: uuid.UUID,
+    **values: Any,
+) -> uuid.UUID:
+    # At SELF scope a request can only ever be for the principal's own record.
+    if scope is Scope.SELF and employee_id != principal.employee_id:
+        raise ValueError("SELF-scoped leave must belong to the principal")
     return (
         await session.execute(
-            insert(LeaveRequest).values(org_id=org_id, **values).returning(LeaveRequest.id)
+            insert(LeaveRequest)
+            .values(org_id=principal.org_id, employee_id=employee_id, **values)
+            .returning(LeaveRequest.id)
         )
     ).scalar_one()
 
@@ -170,37 +185,45 @@ async def insert_leave(session: AsyncSession, *, org_id: uuid.UUID, **values: An
 async def decide_leave(
     session: AsyncSession,
     *,
-    org_id: uuid.UUID,
+    principal: Principal,
+    scope: Scope,
     request_id: uuid.UUID,
     status: str,
-    decided_by: uuid.UUID,
     decided_at: datetime,
     note: str | None,
 ) -> None:
+    require_org(scope)
+    stmt = apply_scope(update(LeaveRequest), LeaveRequest, principal, scope)
     await session.execute(
-        update(LeaveRequest)
-        .where(LeaveRequest.org_id == org_id, LeaveRequest.id == request_id)
-        .values(status=status, decided_by=decided_by, decided_at=decided_at, decision_note=note)
+        stmt.where(LeaveRequest.id == request_id).values(
+            status=status, decided_by=principal.user_id, decided_at=decided_at, decision_note=note
+        )
     )
 
 
 # --- departments ---------------------------------------------------------------------------
 
 
-async def departments_with_headcount(session: AsyncSession, *, org_id: uuid.UUID) -> list[AnyRow]:
+async def departments_with_headcount(
+    session: AsyncSession, *, principal: Principal, scope: Scope
+) -> list[AnyRow]:
     active = case((Employee.employment_status != "inactive", 1), else_=None)
     stmt = (
-        select(
-            Department.id,
-            Department.name,
-            Department.description,
-            func.count(active).label("active_headcount"),
+        apply_scope(
+            select(
+                Department.id,
+                Department.name,
+                Department.description,
+                func.count(active).label("active_headcount"),
+            ),
+            Department,
+            principal,
+            scope,
         )
         .outerjoin(
             Employee,
             and_(Employee.org_id == Department.org_id, Employee.department_id == Department.id),
         )
-        .where(Department.org_id == org_id)
         .group_by(Department.id, Department.name, Department.description)
         .order_by(Department.name)
     )
@@ -213,7 +236,8 @@ async def departments_with_headcount(session: AsyncSession, *, org_id: uuid.UUID
 async def audit_page(
     session: AsyncSession,
     *,
-    org_id: uuid.UUID,
+    principal: Principal,
+    scope: Scope,
     since: datetime,
     until: datetime,
     limit: int,
@@ -222,21 +246,22 @@ async def audit_page(
     outcome: str | None = None,
     before_id: int | None = None,
 ) -> list[AnyRow]:
-    stmt = select(
-        AuditLog.id,
-        AuditLog.timestamp,
-        AuditLog.user_id,
-        AuditLog.client_id,
-        AuditLog.action,
-        AuditLog.resource_type,
-        AuditLog.resource_id,
-        AuditLog.outcome,
-        AuditLog.reason,
-    ).where(
-        AuditLog.org_id == org_id,
-        AuditLog.timestamp >= since,
-        AuditLog.timestamp < until,
-    )
+    stmt = apply_scope(
+        select(
+            AuditLog.id,
+            AuditLog.timestamp,
+            AuditLog.user_id,
+            AuditLog.client_id,
+            AuditLog.action,
+            AuditLog.resource_type,
+            AuditLog.resource_id,
+            AuditLog.outcome,
+            AuditLog.reason,
+        ),
+        AuditLog,
+        principal,
+        scope,
+    ).where(AuditLog.timestamp >= since, AuditLog.timestamp < until)
     if user_id is not None:
         stmt = stmt.where(AuditLog.user_id == user_id)
     if action is not None:

@@ -38,6 +38,23 @@ class Scope(StrEnum):
 class Action(StrEnum):
     """Record-level actions. Every member must have a registered rule (startup check)."""
 
+    # employees
+    READ_EMPLOYEE = "employee.read"
+    CREATE_EMPLOYEE = "employee.create"
+    UPDATE_EMPLOYEE = "employee.update"
+    DEACTIVATE_EMPLOYEE = "employee.deactivate"
+    # attendance / leave
+    READ_ATTENDANCE = "attendance.read"
+    READ_LEAVE = "leave.read"
+    SUBMIT_LEAVE = "leave.submit"
+    DECIDE_LEAVE = "leave.decide"
+    # departments / audit
+    READ_DEPARTMENT = "department.read"
+    READ_AUDIT = "audit.read"
+    # user accounts and access
+    READ_OWN_ACCOUNT = "user.read_own"
+    MANAGE_USERS = "user.manage"
+    MANAGE_ROLES = "role.manage"
     READ_USER_PERMISSIONS = "user.read_permissions"
 
 

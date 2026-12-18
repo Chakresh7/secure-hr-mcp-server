@@ -15,8 +15,8 @@ import pytest
 
 from mcp_client import oauth
 from mcp_client.rpc import RawMcp
-from tests.mcp.conftest import Stack
 from tests.support.app_fixtures import AccountFactory
+from tests.support.live_stack import Stack
 
 pytestmark = [pytest.mark.integration, pytest.mark.security]
 

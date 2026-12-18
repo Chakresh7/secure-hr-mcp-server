@@ -324,10 +324,10 @@ async def test_expired_code(
     client: httpx.AsyncClient,
     settings: Settings,
     make_account: AccountFactory,
-    owner_engine: AsyncEngine,
+    setup_engine: AsyncEngine,
 ) -> None:
     code, verifier, _ = await authorize(client, settings, await make_account())
-    async with owner_engine.begin() as conn:
+    async with setup_engine.begin() as conn:
         await conn.execute(
             text(
                 "UPDATE oauth_authorization_codes SET created_at = now() - interval '10 minutes', "
@@ -369,12 +369,12 @@ async def test_refresh_reflects_revoked_permissions(
     client: httpx.AsyncClient,
     settings: Settings,
     make_account: AccountFactory,
-    owner_engine: AsyncEngine,
+    setup_engine: AsyncEngine,
 ) -> None:
     hr = await make_account(roles=("employee", "hr"))
     tokens = await _tokens(client, settings, hr)
     assert "leave:approve" in tokens["scope"]
-    async with owner_engine.begin() as conn:
+    async with setup_engine.begin() as conn:
         await conn.execute(
             text(
                 "DELETE FROM user_roles WHERE user_id = :u "
@@ -416,10 +416,10 @@ async def test_disabled_client_is_refused(
     client: httpx.AsyncClient,
     settings: Settings,
     make_account: AccountFactory,
-    owner_engine: AsyncEngine,
+    setup_engine: AsyncEngine,
 ) -> None:
     tokens = await _tokens(client, settings, await make_account())
-    async with owner_engine.begin() as conn:
+    async with setup_engine.begin() as conn:
         await conn.execute(
             text("UPDATE oauth_clients SET is_active = false WHERE client_id = :c"), {"c": CLIENT}
         )
@@ -431,7 +431,7 @@ async def test_disabled_client_is_refused(
         page = await client.get("/oauth/authorize", params=_params(settings, challenge))
         assert page.status_code == 400
     finally:
-        async with owner_engine.begin() as conn:
+        async with setup_engine.begin() as conn:
             await conn.execute(
                 text("UPDATE oauth_clients SET is_active = true WHERE client_id = :c"),
                 {"c": CLIENT},

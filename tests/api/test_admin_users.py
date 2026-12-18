@@ -162,7 +162,7 @@ async def test_create_user_input_validation(
 
 
 async def test_update_user_and_pagination(
-    client: httpx.AsyncClient, make_account: AccountFactory, owner_engine: AsyncEngine
+    client: httpx.AsyncClient, make_account: AccountFactory, setup_engine: AsyncEngine
 ) -> None:
     headers = await _admin_headers(client, make_account)
     target = await make_account()

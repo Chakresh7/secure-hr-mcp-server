@@ -256,7 +256,9 @@ class OAuthService:
     async def issue_code(
         self, session: AsyncSession, request: AuthorizationRequest, user: VerifiedUser
     ) -> str:
-        access = await rbac_repo.get_user_access(session, org_id=user.org_id, user_id=user.id)
+        access = await rbac_repo.access_for_token_grant(
+            session, org_id=user.org_id, user_id=user.id
+        )
         held = set(access.permissions) if access else set()
         granted = " ".join(sorted(set(request.scopes) & held))
         code = CODE_PREFIX + secrets.token_urlsafe(32)
@@ -396,6 +398,6 @@ class OAuthService:
         wanted: set[str],
         client_allowed: set[str],
     ) -> frozenset[str]:
-        access = await rbac_repo.get_user_access(session, org_id=org_id, user_id=user_id)
+        access = await rbac_repo.access_for_token_grant(session, org_id=org_id, user_id=user_id)
         held = set(access.permissions) if access else set()
         return frozenset(wanted & held & client_allowed)
