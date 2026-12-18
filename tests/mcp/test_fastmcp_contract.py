@@ -182,9 +182,11 @@ async def test_g5_3_resources_templates_and_prompts_honour_component_auth(
     resources = await rpc.request("resources/list", {}, token=plain)
     assert _names(resources.result["resources"], "uri") == {"hr://open"}
     templates = await rpc.request("resources/templates/list", {}, token=plain)
-    assert templates.result["resourceTemplates"] == []
+    visible = {t["uriTemplate"] for t in templates.result["resourceTemplates"]}
+    assert "hr://items/{item_id}" not in visible  # the protected template is hidden
+    assert visible == {"hr://explode/{mode}"}  # unprotected ones stay listed
     prompts = await rpc.request("prompts/list", {}, token=plain)
-    assert _names(prompts.result["prompts"]) == {"open_prompt"}
+    assert _names(prompts.result["prompts"]) == {"open_prompt", "explode_prompt"}
 
     for method, params in [
         ("resources/read", {"uri": "hr://locked"}),
@@ -361,3 +363,24 @@ async def test_tool_exceptions_reach_middleware_as_masked_tool_error(
     assert result.result["isError"] is True
     assert "internal detail" not in str(result.body)  # masked for the client
     assert server.recorder.calls == [("explode", "ToolError")]  # not ValueError
+
+
+async def test_resource_and_prompt_errors_mask_all_but_coded_errors(
+    rpc: RawMcp, server: ContractServer, keys: tuple[ec.EllipticCurvePrivateKey, ...]
+) -> None:
+    """Phase 8 relies on this: ResourceError/PromptError messages reach the client,
+    any other exception is masked (so domain errors are translated at the boundary)."""
+    token = mint(server, keys[0])
+    await rpc.initialize(token)
+    coded = await rpc.request("resources/read", {"uri": "hr://explode/coded"}, token=token)
+    raw = await rpc.request("resources/read", {"uri": "hr://explode/raw"}, token=token)
+    assert coded.error is not None and "coded message" in coded.error["message"]
+    assert raw.error is not None and "internal resource detail" not in str(raw.body)
+    p_coded = await rpc.request(
+        "prompts/get", {"name": "explode_prompt", "arguments": {"mode": "coded"}}, token=token
+    )
+    p_raw = await rpc.request(
+        "prompts/get", {"name": "explode_prompt", "arguments": {"mode": "raw"}}, token=token
+    )
+    assert p_coded.error is not None and "coded message" in p_coded.error["message"]
+    assert p_raw.error is not None and "internal prompt detail" not in str(p_raw.body)

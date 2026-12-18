@@ -133,6 +133,7 @@ def test_apply_scope_builds_tenant_and_owner_filters() -> None:
 _EXEMPT = {
     # global reference data / identity bootstrap / role-table helpers (no tenant rows)
     "leave_type",
+    "leave_types",
     "access_for_token_grant",
     "lock_admin_guard",
     "role_id",

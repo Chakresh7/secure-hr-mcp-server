@@ -173,3 +173,65 @@ API_TARGETLESS: Mapping[tuple[str, str], str] = MappingProxyType(
         ("GET", "/api/v1/admin/permissions"): "tests/api/test_rbac.py",
     }
 )
+
+
+# --- resources & prompts (Phase 8) ---------------------------------------------------------------
+
+_ALL_ROLES_RESOURCES = frozenset(
+    {
+        "hr://me/profile",
+        "hr://policies/leave",
+        "hr://policies/attendance",
+        "hr://employees/{employee_id}",
+    }
+)
+
+#: actor -> exact union of resources/list and resources/templates/list.
+RESOURCE_DISCOVERY: Mapping[str, frozenset[str]] = MappingProxyType(
+    {
+        "employee": _ALL_ROLES_RESOURCES,
+        "hr": _ALL_ROLES_RESOURCES | {"hr://departments/{department_id}"},
+        "admin": _ALL_ROLES_RESOURCES | {"hr://departments/{department_id}"},
+    }
+)
+
+PROMPT_DISCOVERY: Mapping[str, frozenset[str]] = MappingProxyType(
+    {
+        "employee": frozenset({"employee_self_service", "leave_policy_assistant"}),
+        "hr": frozenset({"employee_self_service", "leave_policy_assistant", "hr_assistant"}),
+        "admin": frozenset({"employee_self_service", "leave_policy_assistant", "hr_assistant"}),
+    }
+)
+
+#: Resource templates that take a target (exercised by test_access_matrix.py).
+#: `hidden` = the component gate denies (indistinguishable from a missing resource).
+RESOURCE_MATRIX: Mapping[str, Mapping[Actor, Mapping[Target, Outcome]]] = MappingProxyType(
+    {
+        "hr://employees/{employee_id}": _row(
+            ("ok", "not_found", "not_found"),
+            ("ok", "ok", "not_found"),
+            ("ok", "ok", "not_found"),
+        ),
+        "hr://departments/{department_id}": _row(
+            HIDDEN3, ("ok", "ok", "not_found"), ("ok", "ok", "not_found")
+        ),
+    }
+)
+
+_RP = "tests/mcp/test_resources_prompts.py"
+
+TARGETLESS_RESOURCES: Mapping[str, str] = MappingProxyType(
+    {
+        "hr://me/profile": f"{_RP}::test_my_profile_resource_is_own_self_view",
+        "hr://policies/leave": f"{_RP}::test_policies_are_tenant_isolated",
+        "hr://policies/attendance": f"{_RP}::test_policies_are_tenant_isolated",
+    }
+)
+
+PROMPT_TESTS: Mapping[str, str] = MappingProxyType(
+    {
+        "employee_self_service": f"{_RP}::test_self_service_prompt_has_preamble",
+        "leave_policy_assistant": f"{_RP}::test_leave_policy_prompt_escapes_user_text",
+        "hr_assistant": f"{_RP}::test_hr_prompt_validates_task_and_escapes_details",
+    }
+)
