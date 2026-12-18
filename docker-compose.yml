@@ -8,10 +8,15 @@ x-app-env: &app-env
   # Public URLs as seen by clients (go into `iss` / `aud`).
   OAUTH_ISSUER: ${OAUTH_ISSUER:-http://127.0.0.1:8000}
   MCP_RESOURCE_URI: ${MCP_RESOURCE_URI:-http://127.0.0.1:8001/mcp}
+  # Risk register R-03: the rate limiter is in-process. Declare the real deployment
+  # shape; production refuses to start with more than one process or replica.
+  WEB_CONCURRENCY: ${WEB_CONCURRENCY:-1}
+  EXPECTED_REPLICAS: ${EXPECTED_REPLICAS:-1}
+  LOG_JSON: ${LOG_JSON:-false}
 
 services:
   db:
-    image: postgres:16-alpine
+    image: postgres:16-alpine@sha256:38fc304aa5b136f221507ef048367b45c83eb46f171b72bb944de128966a79d6
     environment:
       POSTGRES_USER: postgres
       POSTGRES_PASSWORD: ${POSTGRES_SUPERUSER_PASSWORD:?set POSTGRES_SUPERUSER_PASSWORD in .env}
@@ -22,9 +27,9 @@ services:
       - pgdata:/var/lib/postgresql/data
       - ./docker/postgres/10-bootstrap.sh:/docker-entrypoint-initdb.d/10-bootstrap.sh:ro
       - ./docker/postgres/roles.sql:/bootstrap/roles.sql:ro
-    # Bound to localhost only: never publish the database on all interfaces.
-    ports:
-      - "127.0.0.1:${POSTGRES_PORT:-5432}:5432"
+    # Not published to the host. Local development publishes it on 127.0.0.1 via
+    # docker-compose.override.yml (loaded automatically by `docker compose`);
+    # production deploys with `-f docker-compose.yml` only.
     healthcheck:
       test: ["CMD-SHELL", "pg_isready -U postgres -d $${POSTGRES_DB}"]
       interval: 5s
@@ -68,6 +73,7 @@ services:
       <<: *app-env
       JWT_PRIVATE_KEY_FILE: /run/secrets/jwt_private.pem
       OAUTH_REQUEST_KEY: ${OAUTH_REQUEST_KEY:-}
+      AUDIT_HMAC_KEY: ${AUDIT_HMAC_KEY:-}
     volumes:
       - ./secrets/jwt_private.pem:/run/secrets/jwt_private.pem:ro
     ports:

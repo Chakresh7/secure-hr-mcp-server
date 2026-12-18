@@ -1,0 +1,7 @@
+# Local development only (auto-loaded by `docker compose`). Production deployments
+# use `docker compose -f docker-compose.yml ...` so the database is never published.
+services:
+  db:
+    # Bound to localhost only: never publish the database on all interfaces.
+    ports:
+      - "127.0.0.1:${POSTGRES_PORT:-5432}:5432"

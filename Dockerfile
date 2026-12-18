@@ -1,6 +1,8 @@
 # One image, two processes (ADR-01): the FastAPI authorization server/admin API and
 # the FastMCP resource server. The command decides which one runs.
-FROM python:3.12-slim AS base
+# Base images pinned by digest (supply chain, Phase 9). Update deliberately:
+#   docker pull python:3.12-slim && docker image inspect --format '{{index .RepoDigests 0}}' ...
+FROM python:3.12-slim@sha256:5b5fe805d367f8f5a359ded6ab2652b7f9a206453ee6ee789c0045ba6ec15016 AS base
 
 ENV PYTHONDONTWRITEBYTECODE=1 \
     PYTHONUNBUFFERED=1 \
@@ -9,7 +11,8 @@ ENV PYTHONDONTWRITEBYTECODE=1 \
     UV_PROJECT_ENVIRONMENT=/opt/venv \
     PATH="/opt/venv/bin:$PATH"
 
-COPY --from=ghcr.io/astral-sh/uv:latest /uv /usr/local/bin/uv
+# uv 0.14.0
+COPY --from=ghcr.io/astral-sh/uv@sha256:63f073253f2826c7776cfd6072c08003422c4ada0ed87c7edc734ad2358f2c7f /uv /usr/local/bin/uv
 
 WORKDIR /srv
 # Dependencies first (cached layer), runtime dependencies only.

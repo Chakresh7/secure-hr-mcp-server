@@ -16,7 +16,6 @@ from sqlalchemy.ext.asyncio import (
 )
 
 from core.config import Settings
-from database.roles import TENANT_GUC, USER_GUC
 
 
 def create_engine(url: URL, settings: Settings) -> AsyncEngine:
@@ -50,9 +49,12 @@ async def session_scope(
         yield session
 
 
-_SET_TENANT_SQL = text(
-    f"SELECT set_config('{TENANT_GUC}', :org_id, true), set_config('{USER_GUC}', :user_id, true)"
+#: A literal (no f-string: SQL text is never built by interpolation, Phase 9 scan).
+#: tests/security/test_source_scans.py pins the GUC names to database.roles.
+SET_TENANT_SQL_TEXT = (
+    "SELECT set_config('app.org_id', :org_id, true), set_config('app.user_id', :user_id, true)"
 )
+_SET_TENANT_SQL = text(SET_TENANT_SQL_TEXT)
 
 
 async def set_tenant_context(
