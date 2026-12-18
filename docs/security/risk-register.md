@@ -35,7 +35,7 @@ Maintained for the life of the project. Every change to a risk's status, conditi
 
 **Phase 5 (2026-12-18):** MCP side verified. A `token_version` bump (logout-all / role change) and user disable reject the SAME MCP token on its next request, mid-session (`tests/mcp/test_mcp_auth.py::test_revocation_takes_effect_mid_session`, `test_disabled_user_and_inactive_client`).
 
-**Test status (2026-12-18, Phase 3):** API-side tests implemented and passing: logout semantics, logout-all, password change, disable (user and admin-initiated), TTL validator. **Phase 4 (2026-12-18):** role assignment and revocation (old token → 401, refresh carries new permissions) and `role_permissions` mapping changes through `database/migration_helpers.py` (holders → 401, non-holders unaffected; works under forced RLS) are implemented and passing. MCP-side tests are due in Phase 5, deactivation in Phase 7.
+**Test status (2026-12-18, Phase 3):** API-side tests implemented and passing: logout semantics, logout-all, password change, disable (user and admin-initiated), TTL validator. **Phase 4 (2026-12-18):** role assignment and revocation (old token → 401, refresh carries new permissions) and `role_permissions` mapping changes through `database/migration_helpers.py` (holders → 401, non-holders unaffected; works under forced RLS) are implemented and passing. MCP-side tests are due in Phase 5, deactivation in Phase 7. **Phase 7:** `deactivate_employee` → the target's API access token, refresh token and MCP token are all rejected (`tests/security/test_isolation.py::test_deactivation_cascades_to_api_and_mcp_sessions`).
 
 **Revisit trigger.** A requirement for instant single-session revocation. Then add a `jti` denylist or per-session version.
 
@@ -54,6 +54,12 @@ Maintained for the life of the project. Every change to a risk's status, conditi
 **Controls.** Phase 7 design. Import-linter contracts (Phase 2 skeleton, enforced from Phase 6). Access-matrix completeness test (moved forward from Phase 10 to Phase 7).
 
 **Required tests:** Phase 7 matrix (self / same-org other / other-org × role × every component). Hypothesis self-scope invariant. Import-linter contract in CI. Completeness test. Mock-guard in `tests/security/conftest.py`.
+
+**Status (2026-12-18, Phase 7): all four conditions met.**
+1. Centralized: scopes come only from `PolicyEngine.authorize_action` (14 registered actions); filters only from `domain/repositories/scoping.py::apply_scope`.
+2. Mandatory: every tenant-table repository function takes a keyword-only `scope` with no default. `tests/unit/test_record_rules.py::test_repository_functions_require_keyword_only_scope` enforces it, and mypy fails on any call without it. Import-linter contract *"R-02: transports never touch repositories or the database directly"* is kept.
+3. No bypass: `tests/security/test_completeness.py` fails the build if any registered tool or authenticated route lacks an access-matrix row (18 tools, 14 routes covered).
+4. Integration-tested: the 135-case access matrix runs over real MCP and API HTTP against real PostgreSQL with FORCE RLS. Exhaustive property checks cover 144 actor × target × permission combinations. The mock guard (`tests/support/guards.py`) fails any `security` test that patches the engine or a repository.
 
 **Revisit trigger.** Any finding where an ownership check was missed. Then evaluate self-scope RLS policies (`app.user_id` GUC is already set for this purpose).
 

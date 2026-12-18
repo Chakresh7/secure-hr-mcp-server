@@ -2,7 +2,7 @@
 
 FastAPI (authorization server + admin API) and FastMCP (OAuth resource server) over PostgreSQL, with RBAC, record-level authorization and row-level security.
 
-> **Status: Phase 6 of 10 complete** (database; authentication; RBAC; OAuth 2.1 authorization server; MCP resource server; 18 HR tools behind tool-level authorization). The full README, with architecture diagrams, auth flows and role scenarios, is delivered in Phase 10. See [docs/implementation-plan/](docs/implementation-plan/README.md) for the plan and [docs/phase-reports/](docs/phase-reports/) for progress.
+> **Status: Phase 7 of 10 complete** (database; authentication; RBAC; OAuth 2.1 authorization server; MCP resource server; 18 HR tools; record-level authorization with forced PostgreSQL row-level security). The full README, with architecture diagrams, auth flows and role scenarios, is delivered in Phase 10. See [docs/implementation-plan/](docs/implementation-plan/README.md) for the plan and [docs/phase-reports/](docs/phase-reports/) for progress.
 
 ## Quick start
 
@@ -74,6 +74,8 @@ MCP server (`:8001/mcp`, streamable HTTP): accepts only tokens with `aud` = `MCP
 | `list_departments` · `get_department_employees` · `get_audit_logs` | `department:read` · `+ employee:read_all` · `audit:read` |
 
 Self-service tools take no employee identifier: they always act on the caller.
+
+**Record-level access (Phase 7).** Every lookup is scoped by the policy engine: `SELF` (your own records) or `ORG` (your organization, with an org-wide permission). An out-of-scope record is reported as `not_found`, exactly like a missing one. Write rules also forbid editing or deactivating your own record and approving your own leave. PostgreSQL row-level security is enabled and **forced** on all tenant tables as an independent backstop: with no tenant context, even the schema owner sees no rows.
 
 **Known limitation (risk R-01):** after a normal logout, the access token stays valid until it expires (at most 15 minutes). Logout-all, password change, disabling a user and role changes invalidate tokens immediately.
 

@@ -81,3 +81,11 @@ Full evidence is in [security/g5-verification.md](security/g5-verification.md). 
 - **`mcp.local_provider.list_tools()`** returns ALL registered tools with their `.auth` checks (unfiltered). `mcp.list_tools()` filters by the *current request's* token, so outside a request (startup) it hides every auth-gated tool. The startup coverage check therefore uses `local_provider`. `_RequireScopes.required_scopes` exposes a gate's scopes.
 - **Keyword-only tool parameters** (`*`) are supported. **List return types** are delivered as `structuredContent = {"result": [...]}`, with the output schema wrapped accordingly.
 - **The tool gate (L2) evaluates TOKEN scopes.** An over-scoped token (only possible with an AS bug) passes L2 and is then stopped by the service's L3 check on effective permissions (DB ∩ token). Test tokens must be realistic (role permissions), or discovery tests are meaningless.
+
+## Phase 7 findings
+- **FastMCP union return types** (`EmployeeSelfView | EmployeeHRView | EmployeeAdminView`) are delivered like list returns: `structuredContent = {"result": {...}}` with `_meta.fastmcp.wrap_result = true`. Clients and tests unwrap `result`.
+- **import-linter `forbidden` contracts** count INDIRECT imports by default (tool → service → repository would violate). R-02 forbids only direct imports: `allow_indirect_imports = true`.
+- **FORCE RLS binds the table owner**, so test setup and inspection use an explicit superuser engine (`setup_engine`). Owner-role code paths (seed, create_admin, migration helper) set the tenant context per organization and are tested as the owner.
+- **RLS policy subqueries are themselves subject to RLS:** `user_roles` uses `USING (EXISTS (SELECT 1 FROM users u WHERE u.id = user_roles.user_id))`, which inherits the `users` tenant policy, so role assignments in other tenants are invisible without an `org_id` column.
+- **Recursive CTEs** (manager-cycle check) cannot be composed with `apply_scope`. The org filter is bound explicitly, the operation requires ORG scope, and RLS backs it up.
+- **A custom GUC reads `''` after a transaction-local `set_config` ends.** Policies use `NULLIF(...)` (Phase 2); the migration helper resets to `''` explicitly.
