@@ -171,6 +171,7 @@ API_TARGETLESS: Mapping[tuple[str, str], str] = MappingProxyType(
         ("GET", "/api/v1/admin/users"): "tests/api/test_admin_users.py",
         ("GET", "/api/v1/admin/roles"): "tests/api/test_rbac.py",
         ("GET", "/api/v1/admin/permissions"): "tests/api/test_rbac.py",
+        ("GET", "/api/v1/admin/audit-logs"): "tests/security/test_audit.py",
     }
 )
 

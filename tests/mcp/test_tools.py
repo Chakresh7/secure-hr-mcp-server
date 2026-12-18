@@ -366,7 +366,9 @@ async def test_hr_decides_leave_but_never_their_own(login: Any) -> None:
         end_date=start.isoformat(),
     )
     approved = await hr.ok("approve_leave_request", request_id=theirs["id"], note="Enjoy")
-    assert approved["status"] == "approved" and approved["decision_note"] == "Enjoy"
+    assert approved["status"] == "approved" and approved["decision_note"] == {
+        "untrusted_text": "Enjoy"
+    }
     again = await hr.call("reject_leave_request", request_id=theirs["id"])
     assert error_text(again).startswith("conflict:")
     self_approval = await hr.call("approve_leave_request", request_id=own["id"])

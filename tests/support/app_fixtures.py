@@ -11,6 +11,7 @@ from cryptography.hazmat.primitives import serialization
 from cryptography.hazmat.primitives.asymmetric import ec
 from fastapi import FastAPI
 from pydantic import SecretStr
+from sqlalchemy import text
 from sqlalchemy.ext.asyncio import AsyncEngine, create_async_engine
 from sqlalchemy.pool import NullPool
 
@@ -19,6 +20,7 @@ from core.config import Environment, Settings
 from tests.conftest import MAIN_DB
 from tests.support.accounts import Account, Org, create_account, create_org
 from tests.support.db import PgServer
+from tests.support.leak_scan import scan_rows
 
 ISSUER = "http://testserver"
 
@@ -59,7 +61,17 @@ async def setup_engine(pg_server: PgServer) -> AsyncIterator[AsyncEngine]:
     tenant context, by design. Application code never uses this role."""
     engine = create_async_engine(pg_server.superuser_url(MAIN_DB), poolclass=NullPool)
     yield engine
-    await engine.dispose()
+    try:
+        # Phase 9: no audit row written during the whole session may contain a
+        # secret (token shapes, test passwords).
+        async with engine.connect() as conn:
+            rows = [
+                dict(r) for r in (await conn.execute(text("SELECT * FROM audit_logs"))).mappings()
+            ]
+        leaks = scan_rows(rows)
+        assert not leaks, f"secrets found in audit rows: {leaks[:20]}"
+    finally:
+        await engine.dispose()
 
 
 @pytest.fixture(scope="session")

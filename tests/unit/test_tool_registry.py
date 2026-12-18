@@ -32,7 +32,7 @@ def _register_all(mcp: FastMCP[Any], *, skip: str | None = None) -> None:
             return "ok"
 
         fn.__name__ = name
-        secured_tool(mcp, name, description=name)(fn)
+        secured_tool(mcp, name, description=name, read_only=not TOOL_POLICIES[name].mutating)(fn)
     for uri in RESOURCE_POLICIES:
         if uri == skip:
             continue
@@ -143,3 +143,28 @@ async def test_missing_resource_or_prompt_fails_startup() -> None:
         _register_all(mcp, skip=skip)
         with pytest.raises(RuntimeError, match="policies without a"):
             await assert_policy_coverage(mcp)
+
+
+def test_mutating_flag_must_match_read_only_annotation() -> None:
+    """A mutating tool registered as read-only would skip the intent audit row and
+    the mutation rate limit: refused at registration (Phase 9)."""
+    mcp: FastMCP[Any] = FastMCP("unit")
+
+    async def create_employee() -> str:
+        return "x"
+
+    with pytest.raises(RuntimeError, match="mutating"):
+        secured_tool(mcp, "create_employee", description="x", read_only=True)(create_employee)
+    with pytest.raises(RuntimeError, match="mutating"):
+        secured_tool(mcp, "whoami", description="x", read_only=False)(create_employee)
+
+
+def test_mutating_tools_are_exactly_the_write_tools() -> None:
+    assert {n for n, p in TOOL_POLICIES.items() if p.mutating} == {
+        "create_employee",
+        "update_employee",
+        "deactivate_employee",
+        "submit_leave_request",
+        "approve_leave_request",
+        "reject_leave_request",
+    }
