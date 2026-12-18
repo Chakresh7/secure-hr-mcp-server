@@ -90,9 +90,12 @@ async def test_audit_log_is_append_only_for_runtime_role(db: AsyncConnection) ->
     await db.execute(
         text("INSERT INTO audit_logs (action, outcome) VALUES ('test.event', 'allowed')")
     )
-    assert await scalar(db, "SELECT count(*) FROM audit_logs WHERE action = 'test.event'") == 1
+    # Unattributed (org_id NULL) events are invisible to the runtime role (RLS).
+    assert await scalar(db, "SELECT count(*) FROM audit_logs WHERE action = 'test.event'") == 0
     await expect_sqlstate(db, INSUFFICIENT_PRIVILEGE, "UPDATE audit_logs SET reason = 'x'")
     await expect_sqlstate(db, INSUFFICIENT_PRIVILEGE, "DELETE FROM audit_logs")
+    await db.execute(text("RESET ROLE"))
+    assert await scalar(db, "SELECT count(*) FROM audit_logs WHERE action = 'test.event'") == 1
 
 
 async def test_login_lookup_returns_only_login_columns(db: AsyncConnection) -> None:

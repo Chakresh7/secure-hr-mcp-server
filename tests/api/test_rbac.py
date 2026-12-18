@@ -161,7 +161,7 @@ async def test_unknown_role_is_rejected(
 async def test_non_admins_cannot_grant_roles_even_to_themselves(
     client: httpx.AsyncClient,
     make_account: AccountFactory,
-    owner_engine: AsyncEngine,
+    setup_engine: AsyncEngine,
     roles: tuple[str, ...],
     role: str,
 ) -> None:
@@ -169,7 +169,7 @@ async def test_non_admins_cannot_grant_roles_even_to_themselves(
     headers = bearer(await _token(client, attacker))
     response = await client.put(_role_url(attacker, role), headers=headers)
     assert response.status_code == 403
-    async with owner_engine.connect() as conn:
+    async with setup_engine.connect() as conn:
         held = set(
             (
                 await conn.execute(
@@ -188,14 +188,14 @@ async def test_admin_cannot_grant_roles_across_tenants(
     client: httpx.AsyncClient,
     make_account: AccountFactory,
     org_b: Org,
-    owner_engine: AsyncEngine,
+    setup_engine: AsyncEngine,
 ) -> None:
     admin_headers = bearer(await _token(client, await make_account(roles=("employee", "admin"))))
     outsider = await make_account(org=org_b)
     for method in ("PUT", "DELETE"):
         response = await client.request(method, _role_url(outsider, "admin"), headers=admin_headers)
         assert response.status_code == 404
-    async with owner_engine.connect() as conn:
+    async with setup_engine.connect() as conn:
         count = (
             await conn.execute(
                 text("SELECT count(*) FROM user_roles WHERE user_id = :u"),
@@ -219,9 +219,9 @@ async def test_admin_cannot_remove_own_admin_role(
 
 
 async def _fresh_org_with_admins(
-    owner_engine: AsyncEngine, make_account: AccountFactory, count: int
+    setup_engine: AsyncEngine, make_account: AccountFactory, count: int
 ) -> list[Account]:
-    org = await create_org(owner_engine)
+    org = await create_org(setup_engine)
     return [await make_account(org=org, roles=("employee", "admin")) for _ in range(count)]
 
 
@@ -229,10 +229,10 @@ async def _fresh_org_with_admins(
 async def test_concurrent_mutual_demotion_keeps_one_admin(
     client: httpx.AsyncClient,
     make_account: AccountFactory,
-    owner_engine: AsyncEngine,
+    setup_engine: AsyncEngine,
     attempt: int,
 ) -> None:
-    a, b = await _fresh_org_with_admins(owner_engine, make_account, 2)
+    a, b = await _fresh_org_with_admins(setup_engine, make_account, 2)
     headers_a = bearer(await _token(client, a))
     headers_b = bearer(await _token(client, b))
     results = await asyncio.gather(
@@ -243,7 +243,7 @@ async def test_concurrent_mutual_demotion_keeps_one_admin(
     # One demotion wins. The loser is either blocked by the last-admin guard (409)
     # or finds its own token invalidated by the winner's version bump (401).
     assert statuses[0] == 200 and statuses[1] in (401, 409)
-    async with owner_engine.connect() as conn:
+    async with setup_engine.connect() as conn:
         admins = (
             await conn.execute(
                 text(
@@ -260,17 +260,17 @@ async def test_concurrent_mutual_demotion_keeps_one_admin(
 async def test_concurrent_mutual_disable_keeps_one_active_admin(
     client: httpx.AsyncClient,
     make_account: AccountFactory,
-    owner_engine: AsyncEngine,
+    setup_engine: AsyncEngine,
     attempt: int,
 ) -> None:
-    a, b = await _fresh_org_with_admins(owner_engine, make_account, 2)
+    a, b = await _fresh_org_with_admins(setup_engine, make_account, 2)
     headers_a = bearer(await _token(client, a))
     headers_b = bearer(await _token(client, b))
     await asyncio.gather(
         client.post(f"{ADMIN}/users/{b.user_id}/disable", headers=headers_a),
         client.post(f"{ADMIN}/users/{a.user_id}/disable", headers=headers_b),
     )
-    async with owner_engine.connect() as conn:
+    async with setup_engine.connect() as conn:
         active = (
             await conn.execute(
                 text("SELECT count(*) FROM users WHERE id IN (:a, :b) AND is_active"),
@@ -284,13 +284,13 @@ async def test_concurrent_mutual_disable_keeps_one_active_admin(
 
 
 async def test_role_permission_mapping_change_invalidates_holders_only(
-    client: httpx.AsyncClient, make_account: AccountFactory, owner_engine: AsyncEngine
+    client: httpx.AsyncClient, make_account: AccountFactory, setup_engine: AsyncEngine
 ) -> None:
     hr = await make_account(roles=("employee", "hr"))
     employee = await make_account()
     hr_token, employee_token = await _token(client, hr), await _token(client, employee)
 
-    async with owner_engine.begin() as conn:
+    async with setup_engine.begin() as conn:
         await conn.execute(text(bump_token_version_for_role_sql("hr")))
 
     assert (await client.get(ME, headers=bearer(hr_token))).status_code == 401

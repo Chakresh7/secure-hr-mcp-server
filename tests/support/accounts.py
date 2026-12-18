@@ -12,6 +12,7 @@ from sqlalchemy.ext.asyncio import AsyncEngine
 
 from core.passwords import PasswordHasherService
 from database.models import Department, Employee, Organization, Role, User, UserRole
+from database.session import set_tenant_context
 
 DEFAULT_PASSWORD = "Unit-Test-Passphrase-42"
 
@@ -46,6 +47,7 @@ async def create_org(engine: AsyncEngine, slug: str | None = None) -> Org:
                 .returning(Organization.id)
             )
         ).scalar_one()
+        await set_tenant_context(conn, org_id=org_id)
         dept_id = (
             await conn.execute(
                 insert(Department).values(org_id=org_id, name="General").returning(Department.id)
@@ -66,6 +68,7 @@ async def create_account(
     username = username or f"u{secrets.token_hex(5)}"
     email = f"{username}@{org.slug}.example"
     async with engine.begin() as conn:
+        await set_tenant_context(conn, org_id=org.id)
         user_id = (
             await conn.execute(
                 insert(User)
@@ -103,6 +106,10 @@ async def create_account(
     return Account(user_id, org.id, employee_id, username, email, password)
 
 
-async def set_active(engine: AsyncEngine, user_id: uuid.UUID, active: bool) -> None:
+async def set_active(
+    engine: AsyncEngine, user_id: uuid.UUID, active: bool, org_id: uuid.UUID | None = None
+) -> None:
     async with engine.begin() as conn:
+        if org_id is not None:
+            await set_tenant_context(conn, org_id=org_id)
         await conn.execute(update(User).where(User.id == user_id).values(is_active=active))

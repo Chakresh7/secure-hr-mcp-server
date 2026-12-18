@@ -16,8 +16,9 @@ from sqlalchemy.pool import NullPool
 from testcontainers.community.postgres import PostgresContainer
 
 from tests.support.db import PgServer, bootstrap_roles, new_server, run_alembic
+from tests.support.guards import assert_real_authorization
 
-pytest_plugins = ["tests.support.app_fixtures"]
+pytest_plugins = ["tests.support.app_fixtures", "tests.support.live_stack"]
 
 MAIN_DB = "hr_test"
 POSTGRES_IMAGE = "postgres:16-alpine"
@@ -70,3 +71,15 @@ async def db(super_engine: AsyncEngine) -> AsyncIterator[AsyncConnection]:
             yield conn
         finally:
             await transaction.rollback()
+
+
+@pytest.fixture(autouse=True)
+def _security_tests_use_real_authorization(request: pytest.FixtureRequest) -> Iterator[None]:
+    """R-02 mock guard: any `security`-marked test fails if the policy engine or a
+    repository is patched, before or after the test body."""
+    if request.node.get_closest_marker("security") is None:
+        yield
+        return
+    assert_real_authorization()
+    yield
+    assert_real_authorization()

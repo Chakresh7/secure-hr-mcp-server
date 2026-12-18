@@ -31,8 +31,12 @@ async def seeded(pg_server: PgServer) -> AsyncIterator[tuple[AsyncEngine, SeedRe
         first = await seed(conn, seed_value=42, as_of=as_of, demo_password=DEMO_PASSWORD)
     async with engine.begin() as conn:
         second = await seed(conn, seed_value=42, as_of=as_of, demo_password=DEMO_PASSWORD)
-    yield engine, first, second
     await engine.dispose()
+    # Seeding ran as the OWNER under FORCE RLS (tenant context per org). Assertions
+    # inspect across tenants, which only a superuser can do.
+    inspector = create_async_engine(pg_server.superuser_url(SEED_DB), poolclass=NullPool)
+    yield inspector, first, second
+    await inspector.dispose()
 
 
 async def _scalar(engine: AsyncEngine, sql: str, **params: object) -> object:

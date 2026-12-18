@@ -1,4 +1,4 @@
-"""Live stack: the real FastAPI authorization server and the real MCP server, both
+"""Shared pytest plugin. Live stack: the real FastAPI AS and the real MCP server, both
 over HTTP, wired exactly as in production (MCP fetches JWKS from the API)."""
 
 from __future__ import annotations
