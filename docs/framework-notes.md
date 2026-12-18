@@ -52,3 +52,25 @@ Every framework API used by the project is recorded here with the version it was
 - **PostgreSQL READ COMMITTED + `FOR UPDATE` with joins (race condition, found by test):** `SELECT … FROM users JOIN user_roles … FOR UPDATE OF users` waits for a competing transaction, then re-checks only the *locked* rows (EvalPlanQual). It reuses its original snapshot of the joined `user_roles` rows, so a concurrently removed admin role still looked present, and two admins could demote each other to zero. **Fix:** a per-organization `pg_advisory_xact_lock(hashtextextended('admin-guard:<org>', 0))` taken before counting admins, then the count as a *new* statement (fresh snapshot). Advisory lock functions are executable by `hr_app` by default.
 - **SQLAlchemy 2.1:** `conn.execute(insert(T), [])` (an empty parameter list) is deprecated and inserts a defaults-only row. Guard bulk inserts against empty lists.
 - **ruff S608 / f-string SQL:** a `# noqa` placed after an opening `f"""` becomes part of the string. Validated identifiers are substituted into a plain template with `.replace()` instead.
+
+## Phase 5 findings (FastMCP 4.2.10, Gate G5)
+
+Full evidence is in [security/g5-verification.md](security/g5-verification.md). APIs verified:
+- `fastmcp.server.auth`: `TokenVerifier`, `RemoteAuthProvider(token_verifier, authorization_servers, base_url, …)`, `AccessToken` (adds `claims`), `require_scopes`, `AuthContext`, `run_auth_checks`; `fastmcp.server.auth.providers.jwt.JWTVerifier(jwks_uri|public_key, issuer, audience, algorithm, …)`.
+- `fastmcp.server.dependencies.get_access_token()`: reads the current HTTP request's scope first.
+- `fastmcp.server.middleware.Middleware` hooks: `on_message`, `on_request`, `on_call_tool`, `on_read_resource`, `on_get_prompt`, `on_list_tools/resources/resource_templates/prompts`, `on_initialize`.
+- `@mcp.tool/resource/prompt(..., auth=AuthCheck | list[AuthCheck])`; `FastMCP(auth=, middleware=, mask_error_details=, resource_security=)`; `mcp.http_app(path=, json_response=, allowed_origins=, host_origin_protection=)`; `@mcp.custom_route`.
+- **JWTVerifier gaps:** no `exp` → accepted; list `aud` containing ours → accepted; `typ`, `sub`, `jti`, `iat` not required.
+- **Component auth is skipped on STDIO** (`_current_transport == "stdio"`).
+- **Sessions are bound to the authenticated principal** (another principal's token with an existing `Mcp-Session-Id` → 404).
+- PRM document lives at `/.well-known/oauth-protected-resource/<mcp path>`.
+- The FastMCP 4 client uses `httpx2`. Contract tests use raw JSON-RPC over `httpx` instead, for exact header and session control.
+
+## Phase 5 implementation notes
+- **Custom `TokenVerifier`:** subclass `fastmcp.server.auth.TokenVerifier`, call `super().__init__(base_url=...)`, implement `async verify_token(token) -> AccessToken | None` (None → HTTP 401 `invalid_token`). Wrap it in `RemoteAuthProvider(token_verifier=..., authorization_servers=[...], base_url=<MCP origin>)` for PRM and challenges. `verify_token` runs on **every** HTTP request.
+- **Subclassing `AccessToken`** (pydantic) works. `get_access_token()` returns our subclass unchanged (`isinstance` check), so extra typed fields (our `principal`, `Field(exclude=True)`) reach middleware and tools.
+- **Middleware order:** the `FastMCP(middleware=[...])` list runs outermost first. `on_request` wraps every JSON-RPC request; `on_call_tool` / `on_read_resource` / `on_get_prompt` are the component hooks.
+- **Lifespan:** `FastMCP(lifespan=asynccontextmanager(fn(server)))` runs under uvicorn's lifespan of `http_app()`. Used for startup checks (policy completeness, catalogue drift) and engine disposal.
+- **Errors:** raise `ToolError` / `ResourceError` / `PromptError` with a safe message. `mask_error_details=True` hides unexpected exceptions.
+- **Starlette form parsing** (`Form(...)`) needs `python-multipart` (now an explicit dependency).
+- **Docker:** `uv sync --frozen --no-dev --no-install-project` for the runtime stage; dev-only tools in a separate stage.
