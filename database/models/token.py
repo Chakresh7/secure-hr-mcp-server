@@ -5,7 +5,15 @@ from __future__ import annotations
 import uuid
 from datetime import datetime
 
-from sqlalchemy import CheckConstraint, ForeignKey, LargeBinary, Text, text, true
+from sqlalchemy import (
+    CheckConstraint,
+    ForeignKey,
+    ForeignKeyConstraint,
+    LargeBinary,
+    Text,
+    text,
+    true,
+)
 from sqlalchemy.dialects.postgresql import ARRAY
 from sqlalchemy.orm import Mapped, mapped_column
 
@@ -35,6 +43,8 @@ class RefreshToken(UUIDPrimaryKeyMixin, CreatedAtMixin, Base):
     user_id: Mapped[uuid.UUID] = mapped_column(
         ForeignKey("users.id", ondelete="CASCADE"), index=True
     )
+    #: Tenant of the user; lets rotation set the RLS context from the token row.
+    org_id: Mapped[uuid.UUID]
     family_id: Mapped[uuid.UUID] = mapped_column(index=True)
     token_hash: Mapped[bytes] = mapped_column(LargeBinary, unique=True)
     audience: Mapped[str] = mapped_column(Text)
@@ -48,6 +58,9 @@ class RefreshToken(UUIDPrimaryKeyMixin, CreatedAtMixin, Base):
     revoked_at: Mapped[datetime | None]
 
     __table_args__ = (
+        ForeignKeyConstraint(
+            ["org_id", "user_id"], ["users.org_id", "users.id"], ondelete="CASCADE"
+        ),
         CheckConstraint("octet_length(token_hash) = 32", name="token_hash_sha256"),
         CheckConstraint("expires_at > created_at", name="expires_after_created"),
     )
@@ -63,6 +76,7 @@ class OAuthAuthorizationCode(CreatedAtMixin, Base):
     user_id: Mapped[uuid.UUID] = mapped_column(
         ForeignKey("users.id", ondelete="CASCADE"), index=True
     )
+    org_id: Mapped[uuid.UUID]
     redirect_uri: Mapped[str] = mapped_column(Text)
     code_challenge: Mapped[str] = mapped_column(Text)
     code_challenge_method: Mapped[str] = mapped_column(Text, server_default=text("'S256'"))
@@ -72,6 +86,9 @@ class OAuthAuthorizationCode(CreatedAtMixin, Base):
     used_at: Mapped[datetime | None]
 
     __table_args__ = (
+        ForeignKeyConstraint(
+            ["org_id", "user_id"], ["users.org_id", "users.id"], ondelete="CASCADE"
+        ),
         CheckConstraint("octet_length(code_hash) = 32", name="code_hash_sha256"),
         CheckConstraint("code_challenge_method = 'S256'", name="pkce_s256_only"),
         CheckConstraint("length(code_challenge) BETWEEN 43 AND 128", name="code_challenge_length"),

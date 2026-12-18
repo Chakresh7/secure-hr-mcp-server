@@ -86,9 +86,10 @@ def upgrade() -> None:
     # --- login lookup (SECURITY DEFINER, owned by hr_auth) -------------------
     op.execute(f"GRANT SELECT ({', '.join(LOGIN_COLUMNS)}) ON users TO {AUTH}")
     op.execute(f"CREATE SCHEMA authn AUTHORIZATION {AUTH}")
+    # hr_owner does not inherit hr_auth, so everything inside authn is done AS hr_auth.
+    op.execute(f"SET LOCAL ROLE {AUTH}")
     op.execute("REVOKE ALL ON SCHEMA authn FROM PUBLIC")
     op.execute(f"GRANT USAGE ON SCHEMA authn TO {APP}")
-    op.execute(f"SET LOCAL ROLE {AUTH}")
     op.execute(
         """
         CREATE FUNCTION authn.lookup_login(p_login citext)
@@ -105,9 +106,9 @@ def upgrade() -> None:
         $$
         """
     )
-    op.execute("RESET ROLE")
     op.execute("REVOKE ALL ON FUNCTION authn.lookup_login(citext) FROM PUBLIC")
     op.execute(f"GRANT EXECUTE ON FUNCTION authn.lookup_login(citext) TO {APP}")
+    op.execute("RESET ROLE")
 
     # --- RLS policy scaffold (inert until RLS is enabled in Phase 7) --------
     for table in TENANT_TABLES:
@@ -124,7 +125,10 @@ def downgrade() -> None:
     for table in TENANT_TABLES:
         op.execute(f"DROP POLICY IF EXISTS tenant_isolation ON {table}")
 
+    # hr_owner does not inherit hr_auth (INHERIT FALSE), so act as the owner of authn.
+    op.execute(f"SET LOCAL ROLE {AUTH}")
     op.execute("DROP SCHEMA IF EXISTS authn CASCADE")
+    op.execute("RESET ROLE")
     op.execute(f"REVOKE ALL ON users FROM {AUTH}")
 
     op.execute(f"REVOKE ALL ON SEQUENCE audit_logs_id_seq FROM {APP}")

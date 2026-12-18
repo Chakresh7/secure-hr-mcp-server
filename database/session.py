@@ -27,6 +27,9 @@ def create_engine(url: URL, settings: Settings) -> AsyncEngine:
         pool_timeout=settings.db_pool_timeout_s,
         pool_pre_ping=True,
         echo=settings.db_echo,
+        # Never write bound parameters (tokens, hashes, personal data) into logs
+        # or exception messages outside dev.
+        hide_parameters=not settings.is_dev,
     )
 
 
