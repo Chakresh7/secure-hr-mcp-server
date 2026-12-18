@@ -47,7 +47,7 @@ curl -s localhost:8000/api/v1/auth/me -H "Authorization: Bearer <access_token>"
 Bootstrap an additional admin (the password comes from `CREATE_ADMIN_PASSWORD` or a prompt):
 `uv run python -m scripts.create_admin --org acme --username root.admin --email root.admin@acme.example`
 
-## API (Phases 3–4, 9)
+## API 
 
 | Method | Path | Auth |
 |--------|------|------|
